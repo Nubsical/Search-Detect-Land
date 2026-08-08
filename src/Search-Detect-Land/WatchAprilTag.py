@@ -370,15 +370,38 @@ def diagnose_exposure(log, diag, picam2):
                   exp_med / 1000.0, gain_med or float("nan"))
 
     # 1. Did the shutter cap actually do anything?
+    #
+    # Coming in under the cap does NOT mean the cap worked -- in bright light AE
+    # picks a short exposure by itself, and a completely inoperative cap looks
+    # identical from the exposure alone. So ask the camera whether the cap is
+    # even enforceable in this mode (the same check open_camera does) and report
+    # that, rather than inferring it from a number that cannot tell them apart.
     if exp_med and L.MANUAL_EXPOSURE_US <= 0 and L.MAX_EXPOSURE_US > 0:
-        if exp_med > L.MAX_EXPOSURE_US * 1.5:
-            log.event("  !! MAX_EXPOSURE_US=%d us but the camera actually ran "
-                      "%.0f us. The cap was clamped by the sensor mode and is "
-                      "doing NOTHING. Pin it: --manual-exposure-us %d",
-                      L.MAX_EXPOSURE_US, exp_med, L.MAX_EXPOSURE_US)
-        else:
-            log.event("  shutter cap is holding (asked %d us, got %.0f us).",
+        try:
+            mode_min = picam2.camera_controls["FrameDurationLimits"][0]
+        except Exception:
+            mode_min = None
+        enforceable = mode_min is None or L.MAX_EXPOSURE_US >= mode_min
+        if not enforceable:
+            log.event("  MAX_EXPOSURE_US=%d us is below this mode's %d us floor, "
+                      "so it is INOPERATIVE -- whatever the exposure came out "
+                      "at, the cap did not cause it.",
+                      L.MAX_EXPOSURE_US, mode_min)
+            if exp_med > L.MAX_EXPOSURE_US * 1.5:
+                log.event("  !! and AE ran to %.0f us. Pin it if that is too "
+                          "long for the motion: --manual-exposure-us %d",
+                          exp_med, L.MAX_EXPOSURE_US)
+            else:
+                log.event("     AE chose %.0f us on its own here -- the light "
+                          "is doing the work, not the setting. In dimmer light "
+                          "nothing stops it running back out to %d us.",
+                          exp_med, mode_min)
+        elif exp_med > L.MAX_EXPOSURE_US * 1.5:
+            log.event("  !! MAX_EXPOSURE_US=%d us but the camera ran %.0f us.",
                       L.MAX_EXPOSURE_US, exp_med)
+        else:
+            log.event("  shutter cap is enforceable and holding (asked %d us, "
+                      "got %.0f us).", L.MAX_EXPOSURE_US, exp_med)
 
     # 1b. The question the indoor A/B could not answer: is the shutter short
     # enough in THIS light? Indoors AE runs ~17 ms and blur dominates; outdoors
