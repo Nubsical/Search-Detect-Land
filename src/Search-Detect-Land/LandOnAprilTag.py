@@ -387,7 +387,7 @@ def load_calibration():
     return camera_matrix, dist_coeffs, camera_params
 
 
-def open_camera():
+def open_camera(log=None):
     """
     Start the Pi Camera Module 3 (IMX708) in a full-FOV binned mode.
 
@@ -454,7 +454,53 @@ def open_camera():
         # its own minimum frame time, hence "cap, not guarantee".
         controls["FrameDurationLimits"] = (100, int(MAX_EXPOSURE_US))
     picam2.set_controls(controls)
+    check_shutter_cap(picam2, log)
     return picam2
+
+
+def check_shutter_cap(picam2, log=None):
+    """Say out loud whether MAX_EXPOSURE_US is a real cap or a no-op.
+
+    This is the trap the MAX_EXPOSURE_US comment warns about, and it is silent:
+    FrameDurationLimits cannot go below the sensor mode's own minimum frame
+    time, so asking for 8 ms in a mode that reads out in ~18 ms is accepted,
+    clamped, and changes NOTHING -- while the constant sitting in the file says
+    the shutter is capped at 8 ms. Every frame is then exposed up to ~18 ms and
+    smears whenever the quad moves.
+
+    picam2.camera_controls carries the ACHIEVABLE (min, max) for each control in
+    the configured mode, so we can just look instead of guessing. Reports and
+    returns True when the cap is real, False when it was silently clamped.
+
+    Never raises: a camera stack that does not publish the limits is a reason to
+    stay quiet, not a reason to stop a flight.
+    """
+    def say(msg, *a):
+        (log.event if log is not None else print)(msg % a if a else msg)
+
+    if MANUAL_EXPOSURE_US > 0:
+        say("Shutter PINNED at %d us (AE off) -- always takes effect.",
+            MANUAL_EXPOSURE_US)
+        return True
+    if MAX_EXPOSURE_US <= 0:
+        return True
+    try:
+        lo, _hi = picam2.camera_controls["FrameDurationLimits"][:2]
+    except Exception:
+        return True         # limits not published -- nothing to check against
+    if lo is None:
+        return True
+    if MAX_EXPOSURE_US >= lo:
+        say("Shutter cap %d us is within this mode's %d us minimum frame time "
+            "-- the cap is REAL.", MAX_EXPOSURE_US, lo)
+        return True
+    say("!! MAX_EXPOSURE_US=%d us is BELOW this mode's minimum frame time of "
+        "%d us, so it was clamped and is doing NOTHING. Auto-exposure can "
+        "still run out to %.1f ms and the tag will smear whenever the quad "
+        "moves. Pin the shutter instead: MANUAL_EXPOSURE_US (or "
+        "--manual-exposure-us) ALWAYS takes effect.",
+        MAX_EXPOSURE_US, lo, lo / 1000.0)
+    return False
 
 
 def build_detector():
@@ -712,7 +758,7 @@ def main(args=None):
     # ---- Camera / calibration / detector (shared helpers) ----
     camera_matrix, dist_coeffs, camera_params = load_calibration()
     map1, map2 = build_undistort_maps(camera_matrix, dist_coeffs)
-    picam2 = open_camera()
+    picam2 = open_camera(log)
     detector = build_detector()
 
     # ---- State (same latch semantics as SpinOnGuided) ----

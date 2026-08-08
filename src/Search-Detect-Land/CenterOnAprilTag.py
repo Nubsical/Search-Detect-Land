@@ -154,7 +154,7 @@ def main(args=None):
     # ---- Camera / calibration / detector (shared helpers) ----
     camera_matrix, dist_coeffs, camera_params = L.load_calibration()
     map1, map2 = L.build_undistort_maps(camera_matrix, dist_coeffs)
-    picam2 = L.open_camera()
+    picam2 = L.open_camera(log)
     detector = L.build_detector()
 
     # ---- State (same latch semantics as SpinOnGuided / LandOnAprilTag) ----

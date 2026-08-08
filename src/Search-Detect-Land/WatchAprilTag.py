@@ -93,6 +93,7 @@ be separated from the settings that made it.
 """
 
 import argparse
+import math
 import sys
 import time
 from pathlib import Path
@@ -126,6 +127,14 @@ META_PERIOD_S = 1.0
 # tone curve lands saturated pixels a couple of counts short, so 255 alone
 # undercounts badly (the 2026-07-30 run topped out at 252).
 CLIP_LEVEL = 250
+# Cells across a tag36h11 black square: 6x6 of payload plus a one-cell black
+# border. Dividing the tag's pixel width by this gives the smallest feature the
+# detector has to resolve, which is what motion smear has to stay inside.
+TAG_CELLS = 8
+# Smear is called BLURRED past this fraction of a cell. A third is a working
+# rule of thumb, not a measured cliff -- the real limit depends on contrast and
+# QUAD_SIGMA, so treat it as a flag to investigate, not a verdict.
+SMEAR_CELL_FRACTION = 1.0 / 3.0
 # Floor on the gap between STATUSTEXT messages, so a tag flickering on the edge
 # of detection cannot flood the telemetry link (it is the same link the pilot
 # needs for everything else).
@@ -266,6 +275,11 @@ def connect_fc(args, log):
     # Altitude is the single most useful number to have next to a detection --
     # "it stopped seeing the tag at 6 m" is the answer we are usually after.
     L.request_message_interval(mav, mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 4)
+    # Tilt rate at 10 Hz: paired with the exposure it gives the SMEAR in pixels,
+    # which is the difference between "the tag was too blurry" and a number you
+    # can act on. 10 Hz to match the vision loop -- a rate sampled slower than
+    # the frames would average away exactly the spikes that break detection.
+    L.request_message_interval(mav, mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE, 10)
     return mav
 
 
@@ -325,6 +339,90 @@ def draw_tag(frame, r, is_target, tz=None):
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 1, cv2.LINE_AA)
 
 
+def _median(xs):
+    s = sorted(xs)
+    n = len(s)
+    return None if not n else (s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2)
+
+
+def diagnose_exposure(log, diag, picam2):
+    """Turn the run's exposure/gain/smear samples into a recommendation.
+
+    The three camera faults are all measurable now, so say which one actually
+    happened instead of leaving a CSV for someone to squint at later. Everything
+    here is reported, never applied -- picking a shutter speed is a decision
+    about a specific flight in specific light, not something a summary should
+    make on your behalf.
+    """
+    exps = [e for e in diag["exposure"] if e]
+    gains = [g for g in diag["gain"] if g]
+    clips = diag["clip"]
+    smears = [s for s in diag["smear"] if s is not None]
+    if not exps and not clips:
+        return
+    log.event("-" * 62)
+    log.event("EXPOSURE / BLUR")
+
+    exp_med = _median(exps)
+    gain_med = _median(gains)
+    if exp_med:
+        log.event("  exposure: median %.2f ms   gain: median %.2f",
+                  exp_med / 1000.0, gain_med or float("nan"))
+
+    # 1. Did the shutter cap actually do anything?
+    if exp_med and L.MANUAL_EXPOSURE_US <= 0 and L.MAX_EXPOSURE_US > 0:
+        if exp_med > L.MAX_EXPOSURE_US * 1.5:
+            log.event("  !! MAX_EXPOSURE_US=%d us but the camera actually ran "
+                      "%.0f us. The cap was clamped by the sensor mode and is "
+                      "doing NOTHING. Pin it: --manual-exposure-us %d",
+                      L.MAX_EXPOSURE_US, exp_med, L.MAX_EXPOSURE_US)
+        else:
+            log.event("  shutter cap is holding (asked %d us, got %.0f us).",
+                      L.MAX_EXPOSURE_US, exp_med)
+
+    # 2. Clipping -- the fault that looks like a healthy bright picture.
+    clip_med = _median(clips)
+    if clip_med is not None:
+        worst = max(clips)
+        log.event("  clipped pixels: median %.2f%%  worst %.2f%%", clip_med, worst)
+        if clip_med > 1.0:
+            log.event("  !! The frame is clipping. A white paper tag saturates "
+                      "long before the scene average does, and a saturated tag "
+                      "has no black border left to find. Lower it: --ev %.1f",
+                      min(L.EXPOSURE_VALUE - 1.0, -1.0))
+
+    # 3. Motion smear, judged against the tag cell it has to stay inside.
+    if smears:
+        log.event("  motion smear: median %.2f px  p90 %.2f px  worst %.2f px",
+                  _median(smears), sorted(smears)[int(len(smears) * 0.9)],
+                  max(smears))
+        if diag["blurred"]:
+            log.event("  !! %d of %d frames with a tag exceeded 1/3 of a cell "
+                      "-- that is motion blur, not a detector problem.",
+                      diag["blurred"], diag["with_tag_and_smear"])
+            if exp_med:
+                log.event("     Halving the exposure halves the smear; so does "
+                          "halving the tilt rate, and that one costs no light.")
+    elif not diag["tilt_seen"]:
+        log.event("  motion smear: not measured (no FC telemetry this run).")
+
+    # 4. Can you afford a shorter shutter? Gain headroom is the honest limit.
+    if exp_med and gain_med:
+        try:
+            gmax = picam2.camera_controls["AnalogueGain"][1]
+        except Exception:
+            gmax = None
+        if gmax:
+            afford = exp_med * (gain_med / gmax)
+            log.event("  gain headroom: at %.2f now and %.1f max, the shortest "
+                      "exposure this light supports is about %.2f ms.",
+                      gain_med, gmax, afford / 1000.0)
+            if afford > 4000:
+                log.event("     That is not enough for a moving quad -- you are "
+                          "light-limited, so fly it in brighter light rather "
+                          "than chasing camera settings.")
+
+
 def summarise(log, stats, frames, frames_with_tag, elapsed, video):
     """The point of the whole run: did it see the tag, and how far away."""
     log.event("=" * 62)
@@ -370,8 +468,9 @@ def main(args=None):
         gate.request(mav)
 
     camera_matrix, dist_coeffs, camera_params = L.load_calibration()
+    fx_px = camera_params[0]      # focal length in px; sets the smear scale
     map1, map2 = L.build_undistort_maps(camera_matrix, dist_coeffs)
-    picam2 = L.open_camera()
+    picam2 = L.open_camera(log)
     detector = L.build_detector()
     log.event("Watching for tag36h11 (%s). Ctrl-C to stop and write the "
               "summary.",
@@ -388,6 +487,11 @@ def main(args=None):
     last_meta = 0.0
     meta = {}
     alt_m = None
+    tilt_dps = None       # body tilt rate from the FC; None = no telemetry
+    # Samples for the end-of-run exposure/blur diagnosis. Plain lists: a run is
+    # minutes long at ~10 fps, so this is a few thousand floats, not a concern.
+    diag = {"exposure": [], "gain": [], "clip": [], "smear": [],
+            "blurred": 0, "with_tag_and_smear": 0, "tilt_seen": False}
     mode = "n/a"
     loop_hz = 0.0
     last_loop = None
@@ -412,6 +516,12 @@ def main(args=None):
                     gate.observe(msg)
                     if msg.get_type() == 'VFR_HUD':
                         alt_m = msg.alt
+                    elif msg.get_type() == 'ATTITUDE':
+                        # Body tilt rate is what smears the image. Roll and
+                        # pitch only -- yaw rotates the tag in frame but does
+                        # not translate it across the sensor nearly as fast.
+                        tilt_dps = math.degrees(
+                            math.hypot(msg.rollspeed, msg.pitchspeed))
                 mode = mav.flightmode
 
             frame, gray = L.grab_gray(picam2, map1, map2, want_color=draw)
@@ -422,6 +532,25 @@ def main(args=None):
             # Subsampled 4x in each axis -- we want a percentage, not a census,
             # and the full 2304x1296 scan would cost real time in the loop.
             clip_pct = float((gray[::4, ::4] >= CLIP_LEVEL).mean()) * 100.0
+
+            # How far the image slid across the sensor while the shutter was
+            # open:  smear_px = fx * tilt_rate * exposure. This is the whole
+            # motion-blur question reduced to one number per frame -- compare it
+            # against the tag's CELL size (drawn on the overlay) rather than
+            # against any fixed threshold, because a cell shrinks with range.
+            smear_px = None
+            exp_us = meta.get("ExposureTime")
+            if tilt_dps is not None and exp_us:
+                smear_px = fx_px * math.radians(tilt_dps) * (exp_us / 1e6)
+            diag["clip"].append(clip_pct)
+            if exp_us:
+                diag["exposure"].append(exp_us)
+            if meta.get("AnalogueGain"):
+                diag["gain"].append(meta["AnalogueGain"])
+            if smear_px is not None:
+                diag["smear"].append(smear_px)
+            if tilt_dps is not None:
+                diag["tilt_seen"] = True
 
             t_detect = time.monotonic()
             results = detector.detect(gray, estimate_tag_pose=True,
@@ -478,6 +607,13 @@ def main(args=None):
 
                 if is_target and target is None:
                     target = r
+                    # Smear only matters relative to the tag we actually have a
+                    # range for, so score it here rather than per frame.
+                    if smear_px is not None:
+                        diag["with_tag_and_smear"] += 1
+                        cell = fx_px * L.TAG_SIZE / (TAG_CELLS * max(tz, 0.01))
+                        if smear_px > cell * SMEAR_CELL_FRACTION:
+                            diag["blurred"] += 1
                 if draw:
                     draw_tag(frame, r, is_target, tz)
 
@@ -523,6 +659,8 @@ def main(args=None):
                        exposure_us=meta.get("ExposureTime"),
                        gain=meta.get("AnalogueGain"),
                        clip_pct=round(clip_pct, 2),
+                       tilt_dps=None if tilt_dps is None else round(tilt_dps, 1),
+                       smear_px=None if smear_px is None else round(smear_px, 2),
                        focus_fom=meta.get("FocusFoM"))
             if alt_m is not None:
                 row["alt_m"] = round(alt_m, 2)
@@ -552,6 +690,21 @@ def main(args=None):
                 exp = meta.get("ExposureTime")
                 fom = meta.get("FocusFoM")
                 gain = meta.get("AnalogueGain")
+                # Smear alone means nothing -- 3 px is harmless on a tag filling
+                # the frame and fatal on one at 8 m. Show it against the CELL it
+                # has to stay inside, and name the verdict so the recording can
+                # be read back without doing arithmetic.
+                if smear_px is None:
+                    smear_line = ("smear: n/a (no FC telemetry)" if tilt_dps is None
+                                  else "smear: n/a (no exposure metadata)")
+                else:
+                    smear_line = (f"tilt={tilt_dps:5.1f}deg/s  "
+                                  f"smear={smear_px:5.2f}px")
+                    if target is not None:
+                        tz = float(target.pose_t.flatten()[2])
+                        cell = fx_px * L.TAG_SIZE / (TAG_CELLS * max(tz, 0.01))
+                        smear_line += (f"  cell={cell:5.2f}px  "
+                                       f"{'OK' if smear_px <= cell * SMEAR_CELL_FRACTION else 'BLURRED'}")
                 FlightVideo.draw_status(frame, [
                     f"WatchAprilTag  t={log.elapsed():6.1f}s  PASSIVE",
                     f"mode={mode}  alt={'?' if alt_m is None else f'{alt_m:.1f}m'}"
@@ -562,6 +715,7 @@ def main(args=None):
                     f"{'' if gain is None else f' gain={gain:.1f}'}"
                     f"   clip={clip_pct:.1f}%"
                     f"{'' if fom is None else f' focus={fom}'}",
+                    smear_line,
                 ])
                 FlightVideo.draw_crosshair(frame)
                 cv2.putText(frame, "PASSIVE WATCH: NO COMMANDS SENT",
@@ -580,9 +734,16 @@ def main(args=None):
         log.exception("in main loop")
         raise
     finally:
-        picam2.stop()
         summarise(log, stats, frames, frames_with_tag,
                   time.monotonic() - t_start, video)
+        try:
+            # Before stop(), so the camera can still be asked for its control
+            # limits. Wrapped because a diagnosis is a nicety -- it must never
+            # mask the real exception or leave the camera running.
+            diagnose_exposure(log, diag, picam2)
+        except Exception as exc:
+            log.event("(exposure diagnosis skipped: %s)", exc)
+        picam2.stop()
         if video is not None:
             video.close()       # release the encoder or the file is unplayable
         if show_window:
