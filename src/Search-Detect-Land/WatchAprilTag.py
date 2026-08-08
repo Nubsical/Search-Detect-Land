@@ -417,6 +417,10 @@ def diagnose_exposure(log, diag, picam2):
             log.event("  gain headroom: at %.2f now and %.1f max, the shortest "
                       "exposure this light supports is about %.2f ms.",
                       gain_med, gmax, afford / 1000.0)
+            log.event("     Only true for THE LIGHT THIS RUN SAW. Daylight is "
+                      "~7-10 stops brighter than a room, so an indoor number "
+                      "understates what you can afford outdoors -- it can tell "
+                      "you to go outside, never that a shutter speed is safe.")
             if afford > 4000:
                 log.event("     That is not enough for a moving quad -- you are "
                           "light-limited, so fly it in brighter light rather "
