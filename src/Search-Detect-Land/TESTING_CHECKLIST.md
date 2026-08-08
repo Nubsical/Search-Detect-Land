@@ -107,6 +107,15 @@ non-GUIDED_NOGPS mode once since the process started.
 
 ## 4. Gains — `BenchDryRun.py`, then careful flight
 - [x] `KP_TILT` / `KD_TILT`: start soft. Watch for the `CLAMPED` flag (too hot) or sluggish response (too soft). *(2026-07-26 bench: defaults `KP_TILT = 8.0` / `KD_TILT = 4.0` kept. No `CLAMPED` at 0.5 m offset held steady; fast hand-waves peaked at 3.0 of 8.0. Static noise test — tag and camera both fixed — showed no measurable jitter, so KD is not amplifying pose noise.)*
+- [x] **`KP_TILT` halved to 4.0 on delay grounds** *(2026-08-08)*. The bench test above only checked amplitude and noise — it could not see the loop's **phase margin**, which is what the update rate actually costs you. Tilt commands acceleration, so this closes a double integrator through ~309 ms of dead time (20 ms exposure+readout, 125 ms `detect()`, 89 ms frame quantisation at 5.6 fps, ~75 ms MAVLink + FC response):
+
+      | | phase margin | ζ | overshoot | settling period |
+      |---|---|---|---|---|
+      | `KP_TILT` 8.0 | 12° | 0.29 | 38% | 5.4 s |
+      | **`KP_TILT` 4.0** | **30°** | 0.41 | 24% | 7.6 s |
+
+      Instability sits near 485 ms of total delay, so 8.0 was inside 1.6× margin on a manoeuvre that ends with the aircraft touching the ground. `MAX_TILT_DEG = 8.0` is unchanged and still reachable — the clamp now engages at a 2.0 m offset instead of 1.0 m, far outside the `CENTRE_TOL_M` regime.
+      **These are linearised estimates** (`a = g·θ`, assumed 75 ms FC response, ArduPilot's inner loop ignored). Confirm from the dataflash `ATT` message: `DesRoll` vs `Roll` during a centring attempt shows the real ringing. Still oscillating → lower further; sluggish with no overshoot → room to raise.
 - [x] `KP_YAW` — verified in §3. **`MAX_YAW_RATE_DEGS` partly settled**: §0 flew a sustained 45 deg/s yaw and the vehicle tracked it, so 45 is achievable — the airframe is not the limit. What is still untested is 45 deg/s *while centring*: rotating the camera swings the tag's x/y in frame, so the yaw loop and the tilt loop fight each other. Consider 25–30 for the first tag-tracking flight and raise once centring is stable. Not a bench call. Note `c` does NOT dump this one — edit `LandOnAprilTag.py` directly.
 - [x] `MAX_TILT_DEG` (cap on commanded roll/pitch). *(8.0 kept; only reached during deliberate fast waves.)*
 - [x] Press `c` to dump the tuned config, paste back into `LandOnAprilTag.py`. *(No gains changed, so defaults stand — nothing to paste.)*
@@ -127,18 +136,20 @@ non-GUIDED_NOGPS mode once since the process started.
 - [ ] `CENTRE_TOL_M = 0.08` and `YAW_TOL_DEG = 8.0`. Too tight → never commits to descending; too loose → lands off-center/off-heading.
 
 ## 7. Detector performance  *(Pi 5 / IMX708)*
-- [ ] Measure actual FPS at `2304×1296`.
-- [ ] If the control loop feels unstable from a low update rate: lower `CAM_RES` FIRST (still full FOV), only then raise `QUAD_DECIMATE` (it costs altitude).
-- [ ] Tune `QUAD_SIGMA` (default 0.5) for best long-range detection. Sweep 0.0 → 1.0 and watch which value decodes the most distant tag.
+- [x] Measure actual FPS at `2304×1296`. *(2026-08-08: **5.6 fps**, `detect()` 124–131 ms, consistent across six runs. Note `SEND_HZ = 10` is unreachable — the send sits inside the vision loop, so the command rate IS the frame rate.)*
+- [x] If the control loop feels unstable from a low update rate: lower `CAM_RES` FIRST (still full FOV), only then raise `QUAD_DECIMATE` (it costs altitude). *(2026-08-08: addressed from the **gain** side instead — see §4. At 5.6 fps the loop carries ~309 ms of delay, which left `KP_TILT = 8` with ~12° of phase margin. Halving `KP_TILT` restores 30° for free; raising the frame rate alone would only have reached 19°, so the gain was the dominant term. Lowering `CAM_RES` is still the right move if you later want the settling time back — it buys margin that can then be spent on `KP_TILT`, in that order.)*
+- [ ] Tune `QUAD_SIGMA` (default 0.5) for best long-range detection. Sweep 0.0 → 1.0 and watch which value decodes the most distant tag. *(Untested. Worth doing at high gain specifically — 0.5 was chosen for a clean image, and a dim-light flight runs much noisier.)*
 
 ## 8. Autofocus
 - [ ] Confirm continuous AF (`AfMode=2`) keeps the tag sharp across altitudes without hunting-induced dropouts.
 - [ ] If it hunts badly, fall back to manual focus at a compromise distance.
 
 ## 9. Lighting  *(IR-cut module — no IR illumination option)*
-- [ ] Bright sun: check the tag isn't overexposed/washed out (kills black/white contrast). Matte paper, not glossy — specular glare off a laser print destroys the quad edges.
-- [ ] Low light: short exposures may underexpose → relax `AeExposureMode` to 0 (Normal) and accept more motion blur, or fly in better light.
-- [ ] Motion blur vs. exposure is the key trade while the quad is moving.
+- [x] Bright sun: check the tag isn't overexposed/washed out (kills black/white contrast). **This was the whole bug.** *(2026-08-08: flight `CenterOnAprilTag_20260730_150651.mp4` decoded the tag **0 times in 569 frames** with it plainly in view. Cause: AE meters the scene average, grass sat at a textbook 140, and the white paper went off the top — 55% of the tag ≥250, darkest pixel on it 104, against grass at 114–166. No black border left, so no quad to find. Fixed with `AeConstraintMode = 1` (Highlight) + `EXPOSURE_VALUE = -2.0`. Clipping now 0.03% median vs 1.9% frame-wide before.)*
+- [ ] Matte paper, not glossy — specular glare off a laser print destroys the quad edges. **Still unverified in direct sun**, and sun adds glare no indoor test reproduces. If clipping returns outdoors, go `--ev -3` before suspecting anything else.
+- [x] Low light: short exposures may underexpose → accept more motion blur, or fly in better light. *(2026-08-08: quantified. Indoors AE runs 17.2 ms at gain 1.5; the gain ceiling of 16 means the shortest affordable indoor exposure is ~2.7 ms. Outdoors AE picks **0.96 ms at gain 1.12** unaided — 18× shorter — so daylight is not remotely light-limited.)*
+- [x] Motion blur vs. exposure is the key trade while the quad is moving. *(2026-08-08: measured both ways. Indoors, where AE runs long, pinning 4 ms tripled the detection rate and lifted decode margin at matched range from 30.4 to 43.1 — blur genuinely dominates there. Outdoors it does not arise: 0.96 ms gives 1.44 px of smear at the p90 tilt rate of 50 °/s, against an 8.9 px tag cell at 3 m. **So `MANUAL_EXPOSURE_US` stays 0 — pinning an indoor-derived shutter outdoors would be ~5 stops over and would blow the tag out again.**)*
+- [ ] **A dim-light flight puts you straight back in the blur regime.** `MAX_EXPOSURE_US` is inoperative — 8000 µs against this sensor mode's 17849 µs floor — so dusk/heavy overcast lets AE run to ~17.8 ms with nothing stopping it. `WatchAprilTag`'s summary now states whether the exposure actually used cleared `BLUR_CEILING_US`. Check it before any flight in poor light, and pin the shutter for that flight if it does not.
 - [ ] **Re-measure in-flight blur after the retune.** The airframe was oscillating at 10 Hz, ±0.6°, continuously, for the whole of every flight logged so far — a peak angular rate of ±43 °/s. At 2304×1296 with a 68° HFOV (33.9 px/°) that is ≈**1460 px/s** of image motion:
 
       | exposure | smear |
@@ -165,6 +176,32 @@ non-GUIDED_NOGPS mode once since the process started.
 
 ## 13. Camera mounting orientation
 - [ ] Axis mapping assumes the camera is roughly aligned with the airframe (`SWAP_XY` handles a 90° rotation). If mounted at an odd angle, that assumption breaks.
+
+---
+
+### Next session — the short list
+
+The perception side is now measured rather than assumed *(2026-08-08)*. What is
+left is all **behaviour under motion**, and none of it needs the gate cleared:
+
+1. **`BenchDryRun.py`, props off, hand-held** — needs a display (`cv2.imshow` has
+   no headless guard, unlike `WatchAprilTag`), so a monitor on the Pi or `ssh -X`.
+   - [ ] §2 sign conventions are **still unconfirmed** and are the failure that
+         wrecks the aircraft — a wrong sign accelerates it away from the tag.
+         Dry-run verifies magnitude and yaw; the powered translation check is §2.
+   - [ ] Confirm the new `KP_TILT` looks right: a 1 m offset should command
+         **4.0°**, not 8.0°.
+2. **Detection reliability at flight range** — the one perception gap left. Every
+   run so far was at 0.8–1.1 m. Hold the tag steady at **2 m, 3 m, 4 m** and watch
+   the detection rate and `decision_margin`. Dropouts here matter more than
+   anything else on this list: with no GPS and no optical flow the camera is the
+   **only** source of position, so a lost tag means fully open-loop drift with
+   nothing observing it (`TAG_LOST_GRACE_S = 1.0` s at 0.3 m/s ≈ 33 cm).
+3. **One outdoor run with the FC on USB** — `python3 WatchAprilTag.py --no-video`
+   (no `--no-mavlink`). Fills in `tilt_dps` / `smear_px`, which have read
+   `not measured` in every run so far, and confirms the smear arithmetic against
+   real rates rather than dataflash estimates.
+4. **Then** the gate below, and §2 powered.
 
 ---
 
