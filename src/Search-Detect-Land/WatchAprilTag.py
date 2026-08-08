@@ -380,6 +380,22 @@ def diagnose_exposure(log, diag, picam2):
             log.event("  shutter cap is holding (asked %d us, got %.0f us).",
                       L.MAX_EXPOSURE_US, exp_med)
 
+    # 1b. The question the indoor A/B could not answer: is the shutter short
+    # enough in THIS light? Indoors AE runs ~17 ms and blur dominates; outdoors
+    # it should pick a fraction of a millisecond on its own. Measure, never
+    # assume -- the difference decides whether pinning is needed at all.
+    if exp_med:
+        if exp_med <= L.BLUR_CEILING_US:
+            log.event("  shutter is %.2f ms, under the %.1f ms blur ceiling -- "
+                      "motion blur is NOT limiting this run.",
+                      exp_med / 1000.0, L.BLUR_CEILING_US / 1000.0)
+        else:
+            log.event("  !! shutter is %.2f ms, over the %.1f ms blur ceiling. "
+                      "Expect smeared decodes whenever the quad moves. In "
+                      "daylight AE should be far below this -- if it is not, "
+                      "the light is poor, not the settings.",
+                      exp_med / 1000.0, L.BLUR_CEILING_US / 1000.0)
+
     # 2. Clipping -- the fault that looks like a healthy bright picture.
     clip_med = _median(clips)
     if clip_med is not None:

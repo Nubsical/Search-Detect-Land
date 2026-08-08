@@ -147,8 +147,39 @@ MAX_EXPOSURE_US = 8000
 # clamping games), at the price of not adapting to light at all -- an
 # overcast/dusk run will come out black and a sunlit one blown out. Use it to
 # prove blur is the problem, and for flights in steady light. 0 = leave AE on.
+#
+# MEASURED 2026-08-08, indoors, tag on a wall at ~1 m, camera shaken by hand,
+# tag kept in frame the whole run (logs/WatchAprilTag_20260808_18*):
+#
+#            exposure  gain   detection rate   decode margin @ z=0.85-1.10m
+#   A (AE)     17.2ms   1.5    60.7% / 48.1%     30.4  (p10 27.5, max 41.5)
+#   B (pinned)  4.0ms  10.9         95.7%        42.9  (p10 39.1, max 55.6)
+#
+# Two A runs bracket the run-to-run spread at ~13 points, and B beat the better
+# of them by 35. B's WORST decodes beat A's best, and it won while carrying 7x
+# the sensor noise. Where the exposure is long, blur is the dominant limiter and
+# shortening the shutter is worth far more than the gain costs.
+#
+#   !! DO NOT COPY THOSE VALUES INTO A DAYLIGHT FLIGHT. !!
+#   4000us/gain 11 is right for a dark ROOM. Bright sun at this lens (f/1.8) is
+#   correctly exposed near 130us at gain 1, so pinning 4 ms outdoors is ~5 stops
+#   over, and gain 1 is the floor -- you cannot pull it back. That blows the tag
+#   to solid white, which is the ORIGINAL failure this whole investigation
+#   started from. Overcast sits near 2 ms and is less violent but still over.
+#
+# So AE stays ON by default. Outdoors it should pick a shutter far shorter than
+# anything blur cares about, and BLUR_CEILING_US below is what verifies that
+# instead of assuming it. Pin these only for a flight in steady, measured light.
 MANUAL_EXPOSURE_US = 0
 MANUAL_GAIN = 4.0           # only used with MANUAL_EXPOSURE_US; raise if dark
+
+# The exposure above which motion blur starts eating decodes. Not a camera
+# setting -- a yardstick the tools measure the ACTUAL exposure against, so
+# "is the shutter short enough today?" is answered by the log rather than by
+# assumption. 4000us is where the indoor A/B above showed a clear win; the blur
+# budget (fx=1718 px, tilt p90 ~50 deg/s from the dataflash logs) puts the
+# smear at 4 ms near 6 px, which is under a third of a tag cell out to ~3 m.
+BLUR_CEILING_US = 4000
 
 # --- Highlight clipping ----------------------------------------------------
 # The OTHER way to lose a tag, and it does not look like a detector problem
