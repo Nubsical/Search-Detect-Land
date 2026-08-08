@@ -275,7 +275,38 @@ DESCEND_THRUST = 0.42       # gentle descent once centred + aligned
 #
 # SIGN CONVENTIONS depend on camera mounting -- FLIP THESE ON THE BENCH so the
 # commanded tilt drives the quad toward the tag. Verify props-off first.
-KP_TILT = 8.0               # deg of tilt per metre of offset
+# !! These gains are limited by LOOP DELAY, not by how hard the quad can tilt.
+# The vision loop measured 5.6 fps with detect() at ~125 ms, and the send lives
+# inside that loop (CenterOnAprilTag.py), so a correction reaches the FC roughly
+#
+#     20 ms  exposure + readout
+#    125 ms  detect()
+#     89 ms  frame quantisation (half a period at 5.6 fps)
+#     75 ms  MAVLink + the FC's own attitude response
+#    ------
+#    ~309 ms after the image that justified it was taken.
+#
+# Tilt commands ACCELERATION (a = g*tan(theta)), so this closes a double
+# integrator through a third of a second of dead time. At KP_TILT=8 the loop
+# runs at wn=1.17 rad/s, which starts with ~33 deg of phase margin and loses 21
+# of it to that delay -- about 12 deg left, against a rule of thumb of 30, and
+# instability somewhere near 485 ms of total delay. Under 1.6x margin, on a
+# manoeuvre that ends with the aircraft touching the ground.
+#
+# KP_TILT=4.0 trades settling time for that margin:
+#
+#            phase margin   settling period
+#   KP 8.0        12 deg         5.4 s
+#   KP 4.0        30 deg         7.6 s      <-- here
+#
+# Raising the frame rate alone does NOT fix it (KP 8 at 11 fps is still only
+# 19 deg) -- the gain is the dominant term. If you later halve detect() by
+# lowering CAM_RES, that buys margin to spend on KP, in that order.
+#
+#   These are LINEARISED estimates: a = g*theta, an assumed 75 ms FC response,
+#   and ArduPilot's inner loop ignored. Confirm against the dataflash ATT
+#   message -- DesRoll vs Roll during a centring attempt shows the real ringing.
+KP_TILT = 4.0               # deg of tilt per metre of offset
 KD_TILT = 4.0               # deg of tilt per (metre/second) of offset change
 MAX_TILT_DEG = 8.0          # clamp: never command more than this much roll/pitch
 
