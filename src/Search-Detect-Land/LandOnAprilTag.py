@@ -362,7 +362,24 @@ SETPOINT_Y_M = 0.0          # camera-frame y where the tag sits when quad-centre
 # camera's vertical axis in the image plane. We spin the quad to drive that
 # yaw error to zero so the quad's front lines up with the tag's front.
 KP_YAW = 1.2                # rad/s of yaw rate per rad of yaw error
-MAX_YAW_RATE_DEGS = 45.0
+# 45 -> 25 on 2026-08-10, from the first real centring flight
+# (logs/CenterOnAprilTag_20260810_142759, GUIDED t=192-248 s).
+#
+# The tag was laid down about 88 deg off the quad's heading, so the yaw loop
+# saturated at the 45 deg/s clamp and STAYED there for all 93 commanding
+# frames. Yawing that hard sweeps the tag across the frame, and the tilt loop
+# then spends itself chasing that sweep instead of the real position error: x
+# ran +0.07 -> +0.60 m and y +0.19 -> +0.54 m over the six seconds it was
+# centring. It never got closer, and `centred` was 0 for all 93 rows.
+#
+# This is the interaction the checklist called out as untested -- the yaw loop
+# and the tilt loop fighting through the camera. 45 deg/s is achievable for the
+# airframe (proved in the SpinOnGuided flight); it is just far too fast to yaw
+# WHILE trying to hold a position from the same camera.
+#
+# 25 is a starting point. The real fix is procedural too: lay the tag down
+# roughly nose-aligned so the yaw error starts under ~30 deg instead of at 88.
+MAX_YAW_RATE_DEGS = 25.0
 INVERT_YAW = False          # flip if yaw error grows instead of shrinks
 
 # ======================================================================
