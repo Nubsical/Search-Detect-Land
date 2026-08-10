@@ -95,11 +95,19 @@ non-GUIDED_NOGPS mode once since the process started.
 - Why it matters: pose accuracy drives BOTH horizontal centering AND the
   altitude gates for the LAND hand-off (`COMMIT_ALT_M` / `MIN_TRACK_ALT_M`).
 
-## 2. Roll/pitch translation signs — `BenchTiltProbe.py`
-- [ ] `PROBE_AXIS='roll'` (key `1`): tag off to one side → confirm it tilts TOWARD the tag. Flip `INVERT_ROLL` (`r`) if it goes away. Check both sides.
-- [ ] `PROBE_AXIS='pitch'` (key `2`): tag ahead/behind → same check. Flip `INVERT_PITCH` (`p`).
-- [ ] Note whether `SWAP_XY` (`s`) was needed (camera mounted rotated).
-- [ ] Do it tethered/hand-held, low, over a soft surface.
+## 2. Roll/pitch translation signs — `BenchDryRun.py` (mapping) → `BenchTiltProbe.py` (powered)
+- [x] **Camera→command mapping measured 2026-08-08** with `BenchDryRun`, by sliding the airframe (held LEVEL) over a fixed tag — translation, not tilt. Both axes were backwards on both sides:
+
+      | moved | tag ends up | needs | read (pre-flip) |
+      |---|---|---|---|
+      | quad RIGHT | left of centre | −roll | **+** |
+      | quad BEHIND | ahead | −pitch | **+** |
+
+      → `INVERT_ROLL = True`, `INVERT_PITCH = True`, `SWAP_XY = False`. All four directions re-verified as driving TOWARD the tag.
+      **Both axes inverted with no swap is the signature of a camera mounted rotated 180°** (a half-turn flips both image axes and swaps neither) — coherent as a single mounting fact rather than two coincidences. Check the ribbon points at the tail.
+- [x] Note whether `SWAP_XY` was needed. *(Not needed — roll answered to left/right and pitch to fore/aft, so the camera is aligned to the airframe axes, just rotated within them.)*
+- [ ] **Powered confirmation still open** — `BenchTiltProbe.py`, tethered, low, over a soft surface, once the gate clears. The dry run proves the tag's image position maps to the right *commanded* direction; it cannot prove the FC and airframe then translate the way ArduPilot's conventions say they will.
+- [ ] **Do NOT re-derive these by tilting the airframe.** Rotation moves the tag in the image the OPPOSITE way to translation — pitching nose-up rotates the belly, and the camera with it, FORWARD, so the tag lands *behind* image centre. Calibrating from a tilt sets both flags backwards. (This is also why tilt creates a phantom offset that commands more tilt: positive feedback with loop gain ≈ `0.07 × z`, reaching unity near 14 m at `KP_TILT = 4`. Fix is to de-rotate the offset by the FC's reported attitude — not yet done.)
 
 ## 3. Yaw sign — `BenchDryRun.py`
 - [x] Rotate the tag under the camera → confirm `yawRate` shrinks `yawErr` toward 0. Flip `INVERT_YAW` (`y`) if it grows. *(2026-07-26: sign correct, `INVERT_YAW = False` kept. Proportional band verified — 33°→40 deg/s, 13°→17 deg/s, slope ≈1.15 vs `KP_YAW` 1.2. Clamps above 37.5° error as expected.)*

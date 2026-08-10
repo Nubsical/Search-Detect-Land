@@ -310,9 +310,26 @@ KP_TILT = 4.0               # deg of tilt per metre of offset
 KD_TILT = 4.0               # deg of tilt per (metre/second) of offset change
 MAX_TILT_DEG = 8.0          # clamp: never command more than this much roll/pitch
 
-INVERT_ROLL = False         # flip if roll pushes AWAY from the tag in x
-INVERT_PITCH = False        # flip if pitch pushes AWAY from the tag in y
+# Both TRUE as of 2026-08-08, measured on the bench with BenchDryRun by sliding
+# the airframe (held LEVEL) over a fixed tag and reading the commanded tilt:
+#
+#   quad slid RIGHT  -> tag sits LEFT of centre  -> needs -roll, was reading +
+#   quad slid BEHIND -> tag sits AHEAD           -> needs -pitch, was reading +
+#
+# Both axes were backwards on both sides -- a clean inversion, which is what
+# these flags exist for. Uninverted, an offset tag would have been chased with
+# tilt pointing AWAY from it, accelerating the quad away and diverging.
+#
+# Tested by TRANSLATING the airframe, which is the only way that means anything:
+# tilting it instead moves the tag in the image the OPPOSITE way (pitching
+# nose-up rotates the belly, and the camera with it, FORWARD -- so the tag lands
+# behind image centre), and calibrating from a tilt would set these backwards.
+INVERT_ROLL = True          # flip if roll pushes AWAY from the tag in x
+INVERT_PITCH = True         # flip if pitch pushes AWAY from the tag in y
 SWAP_XY = False             # set True if camera-right/forward are swapped vs body
+                            # (2026-08-08: not needed -- roll answered to
+                            #  left/right and pitch to fore/aft, so the camera
+                            #  is aligned with the airframe)
 
 # --- Camera mounting offset (lever arm) -----------------------------------
 # The controller below zeros the tag's (x, y) in the CAMERA frame, which parks
