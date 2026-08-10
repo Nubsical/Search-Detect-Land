@@ -94,6 +94,14 @@ non-GUIDED_NOGPS mode once since the process started.
   intrinsics backed up to `resources/calibration/backup/20260726-183833/`.
 - Why it matters: pose accuracy drives BOTH horizontal centering AND the
   altitude gates for the LAND hand-off (`COMMIT_ALT_M` / `MIN_TRACK_ALT_M`).
+- [ ] **Sanity-check reported `z` against a tape measure** — deferred 2026-08-10,
+      not dismissed. In the 1.5 m baseline run the camera reported z = 1.50–1.55 m
+      while the height was believed to be ~2 m. Almost certainly the estimate
+      rather than the pose (`TAG_SIZE` is caliper-verified at 0.125, and z was
+      steady to ±1.1 cm), but it is untested either way. It matters because every
+      landing gate is fed by this same `z`: if it reads 1.53 when the truth is
+      2.0, `COMMIT_ALT_M` and `MIN_TRACK_ALT_M` both fire at the wrong height.
+      One minute with a tape settles it.
 
 ## 2. Roll/pitch translation signs — `BenchDryRun.py` (mapping) → `BenchTiltProbe.py` (powered)
 - [x] **Camera→command mapping measured 2026-08-08** with `BenchDryRun`, by sliding the airframe (held LEVEL) over a fixed tag — translation, not tilt. Both axes were backwards on both sides:
@@ -214,14 +222,27 @@ left is all **behaviour under motion**, and none of it needs the gate cleared:
    anything else on this list: with no GPS and no optical flow the camera is the
    **only** source of position, so a lost tag means fully open-loop drift with
    nothing observing it (`TAG_LOST_GRACE_S = 1.0` s at 0.3 m/s ≈ 33 cm).
-   - *2026-08-08, unlogged:* held overhead at roughly **2.2–2.4 m** in
-     `BenchDryRun`, detection looked consistent. Encouraging but **not evidence** —
-     `BenchDryRun` writes no `.csv`, so there is no rate, no margin and nothing to
-     compare against later. Redo with `WatchAprilTag --no-mavlink --no-video` to
-     get the number. Cell size is ~11 px at 2.4 m and ~6.7 px at 4 m, so 4 m is
-     the band that will actually strain it.
-   - Also still open: this was held STEADY. What matters for landing is the rate
-     that survives MOTION, which needs the FC powered so `smear_px` fills in.
+   - [x] **BASELINE, 2026-08-10** (`WatchAprilTag_20260810_140629`), held steady
+     indoors, t = 13–43 s:
+
+     | | |
+     |---|---|
+     | detection | **160/160 frames = 100%**, zero drops |
+     | range | z median **1.53 m** (1.50–1.55) |
+     | decode margin | median **47.9**, spread 46.2–48.9 |
+     | hand steadiness | x/y ±4–5 cm, z ±1.1 cm |
+
+     Margin is healthy and remarkably tight — comparable to the 52.0 measured
+     outdoors at ~1 m, with no marginal decodes anywhere. **This is the number to
+     compare against** when detection later feels worse.
+   - Read it with two caveats. **Indoors the exposure ran 17.2 ms**, over the blur
+     ceiling — holding still hid that completely, and the same run with the quad
+     moving would look far worse (outdoors it self-corrects to 0.96 ms). And 100%
+     while STATIONARY says nothing about detection while the quad is correcting;
+     that needs the FC powered so `smear_px` fills in.
+   - Range sweep (3 m, 4 m) **deliberately skipped** — the goal is ~2 m operation,
+     so the ceiling does not matter yet. Cell size is ~11 px at 2.4 m and ~6.7 px
+     at 4 m, so 4 m is the band that would actually strain it if that changes.
 3. **One outdoor run with the FC on USB** — `python3 WatchAprilTag.py --no-video`
    (no `--no-mavlink`). Fills in `tilt_dps` / `smear_px`, which have read
    `not measured` in every run so far, and confirms the smear arithmetic against
