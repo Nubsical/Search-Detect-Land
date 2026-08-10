@@ -46,38 +46,55 @@ non-GUIDED_NOGPS mode once since the process started.
 
 ---
 
-> ## ⛔ GATE — airframe and FC tune are both unverified *(2026-08-02)*
+> ## GATE — mostly CLEARED *(updated 2026-08-10; supersedes the 2026-08-02 gate)*
 >
-> Flight 81 ended in a crash from ~8 m. **Nothing below that powers the motors
-> runs until both of these clear** — that includes §2 (`BenchTiltProbe`, powered
-> and tethered), §5, §11 and §12. Props-off bench work (§1, §3, §4, §7–§10) is
-> unaffected.
+> The 2026-08-02 version of this gate is obsolete. `e291d61` flew the 08-07
+> retune and validated it, so items 2–4 below are **done, not pending**:
 >
-> 1. **Inspect the airframe.** Arms, motor bells, prop shafts, FC mounting. Every
->    gain recorded below was measured on a frame that has since hit a parking lot.
-> 2. **Validate the retune.** Params are loaded and verified — all 18 changes in
->    `resources/params/fixes-2026-08-02.param` confirmed applied, nothing else
->    touched. Fly **Stabilize only**, ~1 m, hover 30–60 s, then check the log for:
->    - `RATE.R` — the 10 Hz peak must be gone or much smaller (was 40 °/s RMS)
->    - `RCOU` — motors must stop sitting at 1090 (were pinned there 82% of the time)
->    - `CTUN.ThO` at steady hover — that is your true `MOT_THST_HOVER`
-> 3. **Let `MOT_THST_HOVER` relearn** on a real AltHold hover before trusting §5.
->    `MOT_HOVER_LEARN = 2`, so it will overwrite the 0.11 seed on its own.
-> 4. **Then AUTOTUNE**, one axis at a time via `AUTOTUNE_AXES`.
+> - [x] **Airframe inspected** — 2026-08-10, reported fine.
+> - [x] **Retune validated IN FLIGHT.** Log 82 → 83, both Stabilize hover:
+>       roll 5–15 Hz RMS 20.79 → **1.80** °/s, pitch 23.62 → **1.43** °/s,
+>       9.8 Hz peak @ 18.5 → **no peak**. That commit also establishes the
+>       residual camera wobble is NOT the control loop — 90% of what the camera
+>       sees is below 1.5 Hz, where commanded rate matches measured, i.e. stick
+>       input and position drift in Stabilize with no position reference.
+> - [x] **`MOT_THST_HOVER` measured and written** = 0.147, from log 82 `CTUN.ThO`
+>       (sd 0.0022, 573 samples under 20 cm/s climb). No AltHold relearn needed;
+>       `MOT_HOVER_LEARN = 2` will still refine it on its own.
+> - [ ] ~~AUTOTUNE~~ — **not required.** The retune eliminated the limit cycle and
+>       the residual is not the controller. AUTOTUNE is an aggressive manoeuvre
+>       and buys tracking crispness this project does not currently need; a
+>       gentle 2 m centring test does not depend on it. Revisit only if flight
+>       shows the FC lagging commanded angles (`ATT`: `DesRoll` vs `Roll`), which
+>       would also invalidate the 75 ms FC-response assumption behind §4's
+>       phase-margin numbers.
 >
-> **Run `WatchAprilTag.py` during every one of these gate flights**, with a tag
-> under the hover. It sends nothing, so it is safe in any mode, and the gate
-> flights are otherwise wasted from a perception point of view. With the FC
-> powered it fills in `tilt_dps` and `smear_px` — the last unmeasured perception
-> numbers — against REAL flight rates rather than dataflash estimates, and it
-> gives the first in-flight detection rate under actual motion rather than a
-> hand-held bench figure. Zero added risk, closes two open items for free.
+> ### ⛔ What DOES still block flying: IMU1
 >
-> Why this blocks the CV work and not just the flying: the rate loop was sitting
-> at loop gain 0.99 — a sustained 10 Hz, ±0.6° limit cycle. Any *in-flight* pose
-> noise, motion blur, or centring behaviour measured before the retune was
-> measured through that oscillation. Bench measurements taken with the airframe
-> static (§3, §4) are unaffected and still stand.
+> From `e291d61`, unresolved: **IMU1's accelerometer is bad and
+> temperature-dependent.** Measured against gravity while stationary, IMU0 is
+> −0.10% at 36 °C and −2.60% at 64 °C; IMU1 is +1.90% at 36 °C and **+11.51% at
+> 66 °C**. This blocked arming outright in log 85 — nine "Accels inconsistent"
+> rejections, zero flights.
+>
+> The board self-heats ~30 °C above ambient at +5–6 °C/min while idling on the
+> ground, and cools ~14 C in flight from prop wash. **So the trigger is ground
+> idle in warm weather, not flight.** Practical mitigation for a test session:
+> power up and arm promptly, do not leave it sitting armed-and-idle while you
+> set up the tag and the Pi. `INS_TCAL1/2_ENABLE` are both 0, so temperature
+> calibration is the real fix. `EK3_IMU_MASK = 3` currently runs an EKF3 core on
+> the bad IMU; no lane switch occurred in 83 or 84.
+>
+> Also unexplained, from log 84 t=329.10: a −307 °/s roll spike with +28 °/s
+> commanded during a 1.4 m/s descent, recovered in 0.4 s, descent stopping dead
+> at 1.35 m at that instant. Possibly ground or object contact.
+>
+> **Run `WatchAprilTag.py` during every flight from here**, with a tag under the
+> hover. It sends nothing, so it is safe in any mode. With the FC powered it
+> fills in `tilt_dps` and `smear_px` — the last unmeasured perception numbers —
+> against REAL flight rates rather than dataflash estimates, and gives the first
+> in-flight detection rate under actual motion rather than a hand-held bench
+> figure. Zero added risk, closes two open items for free.
 
 ---
 
@@ -261,10 +278,12 @@ left is all **behaviour under motion**, and none of it needs the gate cleared:
 
 ### Suggested order
 
-**Gate first — nothing powered until these clear:**
-1. Inspect the airframe (post-crash).
-2. Stabilize hover, validate the retune from the log (`RATE.R`, `RCOU`, `CTUN.ThO`).
-3. Let `MOT_THST_HOVER` relearn on an AltHold hover, then AUTOTUNE.
+**Gate — cleared as of 2026-08-10 except IMU1:**
+1. ~~Inspect the airframe~~ — done, fine.
+2. ~~Stabilize hover, validate the retune~~ — done in flight, `e291d61` (log 82 → 83).
+3. ~~`MOT_THST_HOVER` relearn, then AUTOTUNE~~ — measured at 0.147; AUTOTUNE not required.
+4. **IMU1 accel is temperature-dependent and blocked arming in log 85.** Arm
+   promptly after power-up; do not let it idle and self-heat while you set up.
 
 **Then:**
 4. Calibrate (#1) — props-off, can be done any time.
