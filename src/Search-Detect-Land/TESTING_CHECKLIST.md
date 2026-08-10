@@ -65,6 +65,14 @@ non-GUIDED_NOGPS mode once since the process started.
 >    `MOT_HOVER_LEARN = 2`, so it will overwrite the 0.11 seed on its own.
 > 4. **Then AUTOTUNE**, one axis at a time via `AUTOTUNE_AXES`.
 >
+> **Run `WatchAprilTag.py` during every one of these gate flights**, with a tag
+> under the hover. It sends nothing, so it is safe in any mode, and the gate
+> flights are otherwise wasted from a perception point of view. With the FC
+> powered it fills in `tilt_dps` and `smear_px` — the last unmeasured perception
+> numbers — against REAL flight rates rather than dataflash estimates, and it
+> gives the first in-flight detection rate under actual motion rather than a
+> hand-held bench figure. Zero added risk, closes two open items for free.
+>
 > Why this blocks the CV work and not just the flying: the rate loop was sitting
 > at loop gain 0.99 — a sustained 10 Hz, ±0.6° limit cycle. Any *in-flight* pose
 > noise, motion blur, or centring behaviour measured before the retune was
