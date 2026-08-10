@@ -205,16 +205,23 @@ left is all **behaviour under motion**, and none of it needs the gate cleared:
    no headless guard, unlike `WatchAprilTag`), so a monitor on the Pi or `ssh -X`.
    - [x] §2 sign conventions — **done 2026-08-08, both axes were inverted.**
    - [x] `KP_TILT` confirmed at 4.0 via the config dump.
-   - [ ] Re-run once after pulling `f2d815c`/`99d0a4b` purely as a regression
-         check: slide right → `roll` should now read NEGATIVE. `BenchDryRun` has
-         no MAVLink so de-rotation stays off there — behaviour should be
-         identical to the run that set the flags.
+   - [x] Regression check after pulling `f2d815c`/`99d0a4b` — **roll and pitch
+         both read correct 2026-08-08.** Flags persisted; de-rotation correctly
+         inactive here (no MAVLink), so behaviour matched the run that set them.
 2. **Detection reliability at flight range** — the one perception gap left. Every
-   run so far was at 0.8–1.1 m. Hold the tag steady at **2 m, 3 m, 4 m** and watch
-   the detection rate and `decision_margin`. Dropouts here matter more than
+   logged run so far was at 0.8–1.1 m. Hold the tag steady at **2 m, 3 m, 4 m** and
+   watch the detection rate and `decision_margin`. Dropouts here matter more than
    anything else on this list: with no GPS and no optical flow the camera is the
    **only** source of position, so a lost tag means fully open-loop drift with
    nothing observing it (`TAG_LOST_GRACE_S = 1.0` s at 0.3 m/s ≈ 33 cm).
+   - *2026-08-08, unlogged:* held overhead at roughly **2.2–2.4 m** in
+     `BenchDryRun`, detection looked consistent. Encouraging but **not evidence** —
+     `BenchDryRun` writes no `.csv`, so there is no rate, no margin and nothing to
+     compare against later. Redo with `WatchAprilTag --no-mavlink --no-video` to
+     get the number. Cell size is ~11 px at 2.4 m and ~6.7 px at 4 m, so 4 m is
+     the band that will actually strain it.
+   - Also still open: this was held STEADY. What matters for landing is the rate
+     that survives MOTION, which needs the FC powered so `smear_px` fills in.
 3. **One outdoor run with the FC on USB** — `python3 WatchAprilTag.py --no-video`
    (no `--no-mavlink`). Fills in `tilt_dps` / `smear_px`, which have read
    `not measured` in every run so far, and confirms the smear arithmetic against
