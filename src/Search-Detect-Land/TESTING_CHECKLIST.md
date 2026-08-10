@@ -107,7 +107,15 @@ non-GUIDED_NOGPS mode once since the process started.
       **Both axes inverted with no swap is the signature of a camera mounted rotated 180°** (a half-turn flips both image axes and swaps neither) — coherent as a single mounting fact rather than two coincidences. Check the ribbon points at the tail.
 - [x] Note whether `SWAP_XY` was needed. *(Not needed — roll answered to left/right and pitch to fore/aft, so the camera is aligned to the airframe axes, just rotated within them.)*
 - [ ] **Powered confirmation still open** — `BenchTiltProbe.py`, tethered, low, over a soft surface, once the gate clears. The dry run proves the tag's image position maps to the right *commanded* direction; it cannot prove the FC and airframe then translate the way ArduPilot's conventions say they will.
-- [ ] **Do NOT re-derive these by tilting the airframe.** Rotation moves the tag in the image the OPPOSITE way to translation — pitching nose-up rotates the belly, and the camera with it, FORWARD, so the tag lands *behind* image centre. Calibrating from a tilt sets both flags backwards. (This is also why tilt creates a phantom offset that commands more tilt: positive feedback with loop gain ≈ `0.07 × z`, reaching unity near 14 m at `KP_TILT = 4`. Fix is to de-rotate the offset by the FC's reported attitude — not yet done.)
+- [ ] **Do NOT re-derive these by tilting the airframe.** Rotation moves the tag in the image the OPPOSITE way to translation — pitching nose-up rotates the belly, and the camera with it, FORWARD, so the tag lands *behind* image centre. Calibrating from a tilt sets both flags backwards. (`BenchDryRun` has no MAVLink, so de-rotation is inactive there and this stays true of the bench test regardless of §14.)
+
+## 14. Attitude de-rotation  ✅ *implemented 2026-08-08, UNFLOWN*
+The controller used to read the tag's camera-frame offset as "the quad is displaced from the tag", which only holds while the quad is level. Tilting swings where the camera looks, so a quad sitting exactly over the tag but pitched 5° at 3 m saw a 26 cm offset that did not exist. `derotate()` now subtracts `z·tan(tilt)` per axis before the P term, D term and `centred` gate read it, using `meas_roll`/`meas_pitch` the scripts already had.
+- [x] Kills the **positive feedback**: nose-up made the tag land aft of centre, which read as "I am ahead" and commanded more nose-up. Loop gain `KP_TILT × z` — 0.2 at 3 m, 0.7 at 10 m, unity near **14 m**, which capped the search altitude. Simulated at 10 m, a 5° roll disturbance commanded +3.50° of roll before, 0.00° after.
+- [x] Unblocks the **descent gate**: `centred` needs both offsets under `CENTRE_TOL_M`, so phantom offset silently made it a levelness requirement — within 1.5° at 3 m, 0.9° at 5 m. In wind the quad would hover over the tag, correctly positioned, refusing to descend. `centred` now flips 0 → 1 for a tilted-but-centred quad.
+- [x] A genuine 0.5 m offset still reads +2.00 identically whether level or rolled 5°, so real corrections are not dulled.
+- [ ] **VERIFY IN FLIGHT — simulation only so far.** Watch that `centred` stops flickering off every time the quad tilts, and that no new oscillation appears. `DEROTATE = False` is the one-line revert; every run's config block records which mode it flew in, so an A/B is two flights.
+- [ ] **Known residual:** attitude is sampled when the frame is PROCESSED, not captured, so ~300 ms of loop delay leaves error during *fast* attitude changes. Steady state — the case that drove both problems — is fixed. Proper fix is timestamping the sighting and interpolating attitude to it.
 
 ## 3. Yaw sign — `BenchDryRun.py`
 - [x] Rotate the tag under the camera → confirm `yawRate` shrinks `yawErr` toward 0. Flip `INVERT_YAW` (`y`) if it grows. *(2026-07-26: sign correct, `INVERT_YAW = False` kept. Proportional band verified — 33°→40 deg/s, 13°→17 deg/s, slope ≈1.15 vs `KP_YAW` 1.2. Clamps above 37.5° error as expected.)*
@@ -142,6 +150,7 @@ non-GUIDED_NOGPS mode once since the process started.
 
 ## 6. Tolerances
 - [ ] `CENTRE_TOL_M = 0.08` and `YAW_TOL_DEG = 8.0`. Too tight → never commits to descending; too loose → lands off-center/off-heading.
+- [ ] **Re-judge these only AFTER §14 has flown.** Until de-rotation, `CENTRE_TOL_M` was being consumed by phantom tilt offset rather than by real position error, so "it never commits to descending" had a cause that loosening the tolerance would have papered over — at the price of landing off-target. Now the 8 cm is spent on actual position error. If it still refuses to descend, that is a real tuning question.
 
 ## 7. Detector performance  *(Pi 5 / IMX708)*
 - [x] Measure actual FPS at `2304×1296`. *(2026-08-08: **5.6 fps**, `detect()` 124–131 ms, consistent across six runs. Note `SEND_HZ = 10` is unreachable — the send sits inside the vision loop, so the command rate IS the frame rate.)*
@@ -194,11 +203,12 @@ left is all **behaviour under motion**, and none of it needs the gate cleared:
 
 1. **`BenchDryRun.py`, props off, hand-held** — needs a display (`cv2.imshow` has
    no headless guard, unlike `WatchAprilTag`), so a monitor on the Pi or `ssh -X`.
-   - [ ] §2 sign conventions are **still unconfirmed** and are the failure that
-         wrecks the aircraft — a wrong sign accelerates it away from the tag.
-         Dry-run verifies magnitude and yaw; the powered translation check is §2.
-   - [ ] Confirm the new `KP_TILT` looks right: a 1 m offset should command
-         **4.0°**, not 8.0°.
+   - [x] §2 sign conventions — **done 2026-08-08, both axes were inverted.**
+   - [x] `KP_TILT` confirmed at 4.0 via the config dump.
+   - [ ] Re-run once after pulling `f2d815c`/`99d0a4b` purely as a regression
+         check: slide right → `roll` should now read NEGATIVE. `BenchDryRun` has
+         no MAVLink so de-rotation stays off there — behaviour should be
+         identical to the run that set the flags.
 2. **Detection reliability at flight range** — the one perception gap left. Every
    run so far was at 0.8–1.1 m. Hold the tag steady at **2 m, 3 m, 4 m** and watch
    the detection rate and `decision_margin`. Dropouts here matter more than
