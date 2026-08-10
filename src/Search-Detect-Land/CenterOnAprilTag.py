@@ -118,6 +118,7 @@ def main(args=None):
 
     log.config(TYPE_MASK=L.TYPE_MASK, HOVER_THRUST=L.HOVER_THRUST,
                KP_TILT=L.KP_TILT, KD_TILT=L.KD_TILT,
+               DEROTATE=L.DEROTATE,
                MAX_TILT_DEG=L.MAX_TILT_DEG, KP_YAW=L.KP_YAW,
                MAX_YAW_RATE_DEGS=L.MAX_YAW_RATE_DEGS,
                INVERT_ROLL=L.INVERT_ROLL, INVERT_PITCH=L.INVERT_PITCH,
@@ -266,7 +267,9 @@ def main(args=None):
                 if do_send:
                     dt = L.SEND_PERIOD if prev["t"] is None else (now - last_send)
                     roll_c, pitch_c, yaw_rate, centred, aligned = L.compute_command(
-                        tx, ty, tz, tag_yaw, prev, dt)
+                        tx, ty, tz, tag_yaw, prev, dt,
+                        roll_deg=math.degrees(meas_roll),
+                        pitch_deg=math.degrees(meas_pitch))
 
                     # Always hold altitude -- this script never descends.
                     # Heading target = current heading + this cycle's turn.

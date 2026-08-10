@@ -186,8 +186,13 @@ def main():
                 tx, ty, tz = tag.pose_t.flatten()
                 _, _, tag_yaw = L.rotation_matrix_to_euler_angles(tag.pose_R)
                 dt = L.SEND_PERIOD if prev["t"] is None else (now - last_send)
+                # De-rotated like the flight scripts: this probe deliberately
+                # commands a tilt, so the phantom offset that tilt creates would
+                # otherwise corrupt the very reading the probe exists to take.
                 roll_c, pitch_c, yaw_rate, _, _ = L.compute_command(
-                    tx, ty, tz, tag_yaw, prev, dt)
+                    tx, ty, tz, tag_yaw, prev, dt,
+                    roll_deg=math.degrees(meas_roll),
+                    pitch_deg=math.degrees(meas_pitch))
 
                 # Single-axis, small: zero the axes we aren't probing and clamp.
                 if PROBE_AXIS == 'roll':

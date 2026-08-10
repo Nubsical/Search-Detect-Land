@@ -326,6 +326,14 @@ MAX_TILT_DEG = 8.0          # clamp: never command more than this much roll/pitc
 # behind image centre), and calibrating from a tilt would set these backwards.
 INVERT_ROLL = True          # flip if roll pushes AWAY from the tag in x
 INVERT_PITCH = True         # flip if pitch pushes AWAY from the tag in y
+# Subtract the apparent offset the vehicle's own tilt puts into a sighting --
+# see derotate(). Needs ATTITUDE from the FC; with no telemetry it is skipped
+# automatically and you get the old raw-offset behaviour. Set False to compare
+# the two in flight. DEROTATE_MAX_TILT_DEG discards the correction past a tilt
+# that big: tan() runs away near 90 deg, and a sighting from that far over is
+# better dropped than fixed.
+DEROTATE = True
+DEROTATE_MAX_TILT_DEG = 40.0
 SWAP_XY = False             # set True if camera-right/forward are swapped vs body
                             # (2026-08-08: not needed -- roll answered to
                             #  left/right and pitch to fore/aft, so the camera
@@ -721,12 +729,60 @@ def send_attitude(mav, roll_deg, pitch_deg, target_yaw_deg, yaw_rate_rads, thrus
     )
 
 
-def compute_command(offset_x, offset_y, offset_z, tag_yaw_deg, prev, dt):
+def derotate(ox, oy, oz, roll_deg, pitch_deg):
+    """Remove the apparent offset that vehicle TILT puts into a tag sighting.
+
+    The camera is bolted to the airframe, so tilting the aircraft swings where
+    it looks. A quad sitting perfectly over the tag but pitched 5 deg nose-up at
+    3 m sees the tag 26 cm behind image centre -- an offset that does not exist.
+    Uncorrected the controller believes it, and two things follow:
+
+      * POSITIVE FEEDBACK. Nose-up rotates the belly (and the camera) FORWARD,
+        so the tag lands aft of centre, which reads as "I am ahead of the tag"
+        and commands more nose-up. Loop gain is KP_TILT*z -- it grows with
+        ALTITUDE, because higher up a given tilt sweeps more ground. ~0.2 at
+        3 m, ~0.7 at 10 m, and it self-excites near 14 m at KP_TILT=4.
+      * THE DESCENT GATE STOPS FIRING. `centred` needs both offsets under
+        CENTRE_TOL_M, so phantom offset turns that into a levelness
+        requirement: within 1.5 deg at 3 m, 0.9 deg at 5 m. In wind the quad
+        never agrees it is centred and hovers instead of descending.
+
+    Correction is z*tan(tilt) on each axis. The SIGN depends on which way the
+    camera is bolted, and that is the same fact INVERT_ROLL/INVERT_PITCH encode:
+    those are True here precisely because camera-x points to the body's LEFT and
+    camera-y to the body's FRONT (a 180-deg mount). Deriving the sign from them
+    keeps one mounting fact in one place -- re-mount the camera, re-run the
+    BenchDryRun slide test, and both follow.
+
+    ox/oy are POST-swap (ox always feeds roll, oy always feeds pitch), so this
+    works unchanged with SWAP_XY. Returns the corrected (ox, oy); pass
+    roll/pitch of None to leave the sighting untouched.
+    """
+    if roll_deg is None or pitch_deg is None or not DEROTATE:
+        return ox, oy
+    # Guard the tangent: a sighting taken past this much tilt is not worth
+    # correcting, it is worth discarding, and tan() runs away near 90 deg.
+    if abs(roll_deg) >= DEROTATE_MAX_TILT_DEG or abs(pitch_deg) >= DEROTATE_MAX_TILT_DEG:
+        return ox, oy
+    sign_r = 1.0 if INVERT_ROLL else -1.0
+    sign_p = 1.0 if INVERT_PITCH else -1.0
+    ox = ox + sign_r * oz * math.tan(math.radians(roll_deg))
+    oy = oy + sign_p * oz * math.tan(math.radians(pitch_deg))
+    return ox, oy
+
+
+def compute_command(offset_x, offset_y, offset_z, tag_yaw_deg, prev, dt,
+                    roll_deg=None, pitch_deg=None):
     """
     Turn a tag pose into (roll_deg, pitch_deg, yaw_rate_rads, centred, aligned).
 
     prev is a dict carrying the previous (x, y) offsets for the D term; it is
     updated in place. dt is the loop period in seconds.
+
+    roll_deg/pitch_deg are the vehicle's MEASURED attitude (ATTITUDE, degrees).
+    Supply them and the tag sighting is de-rotated first -- see derotate(). Omit
+    them (None) and the behaviour is exactly as before: raw camera-frame
+    offsets, phantom tilt offset included.
     """
     # Shift the target by the camera mounting offset so we park the QUAD CENTRE
     # (not the camera) over the tag. With the defaults (0, 0) this is a no-op.
@@ -735,6 +791,10 @@ def compute_command(offset_x, offset_y, offset_z, tag_yaw_deg, prev, dt):
 
     # Optionally swap which camera axis maps to roll vs pitch.
     ox, oy = (offset_y, offset_x) if SWAP_XY else (offset_x, offset_y)
+
+    # Take the vehicle's own tilt back out BEFORE anything else reads these --
+    # the P term, the D term and the `centred` gate all want a real offset.
+    ox, oy = derotate(ox, oy, offset_z, roll_deg, pitch_deg)
 
     # Derivative (rate of change of offset) for damping.
     if dt > 1e-3 and prev["t"] is not None:
@@ -761,7 +821,10 @@ def compute_command(offset_x, offset_y, offset_z, tag_yaw_deg, prev, dt):
     max_yaw = math.radians(MAX_YAW_RATE_DEGS)
     yaw_rate = clamp(yaw_rate, -max_yaw, max_yaw)
 
-    centred = (abs(offset_x) < CENTRE_TOL_M and abs(offset_y) < CENTRE_TOL_M)
+    # Judge centring on the DE-ROTATED offsets, not the raw sighting. On the raw
+    # ones this gate silently doubles as a levelness requirement (see derotate),
+    # which is what would keep a windy hover from ever committing to descend.
+    centred = (abs(ox) < CENTRE_TOL_M and abs(oy) < CENTRE_TOL_M)
     aligned = (abs(yaw_err_deg) < YAW_TOL_DEG)
     return roll_cmd, pitch_cmd, yaw_rate, centred, aligned
 
@@ -785,6 +848,7 @@ def main(args=None):
         TYPE_MASK=TYPE_MASK, SEND_HZ=SEND_HZ,
         HOVER_THRUST=HOVER_THRUST, DESCEND_THRUST=DESCEND_THRUST,
         KP_TILT=KP_TILT, KD_TILT=KD_TILT, MAX_TILT_DEG=MAX_TILT_DEG,
+        DEROTATE=DEROTATE,
         KP_YAW=KP_YAW, MAX_YAW_RATE_DEGS=MAX_YAW_RATE_DEGS,
         INVERT_ROLL=INVERT_ROLL, INVERT_PITCH=INVERT_PITCH,
         SWAP_XY=SWAP_XY, INVERT_YAW=INVERT_YAW,
@@ -944,7 +1008,9 @@ def main(args=None):
                 if do_send and not landing:
                     dt = SEND_PERIOD if prev["t"] is None else (now - last_send)
                     roll_c, pitch_c, yaw_rate, centred, aligned = compute_command(
-                        tx, ty, tz, tag_yaw, prev, dt)
+                        tx, ty, tz, tag_yaw, prev, dt,
+                        roll_deg=math.degrees(meas_roll),
+                        pitch_deg=math.degrees(meas_pitch))
                     last_centred = centred
 
                     ready_to_descend = centred and aligned
