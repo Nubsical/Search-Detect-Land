@@ -24,17 +24,20 @@ Recommended procedure (do it TETHERED or hand-held, low, over a soft surface):
   2. PROBE_AXIS = 'pitch'. Tag ahead/behind. Same check; 'p' flips INVERT_PITCH.
   3. PROBE_AXIS = 'yaw'. Rotate the tag; the quad should yaw to face the tag
      front (reduce yawErr). 'y' flips INVERT_YAW.
-  4. Press 'c' to dump the confirmed flags, paste them into LandOnAprilTag.py
-     (and into its SWAP_XY too if you changed it here).
+  4. Press 'c' to SAVE the confirmed flags to flight.toml at the project root.
+     Every flight script reads that file on startup, so the signs you just
+     proved are the signs that fly -- no editing flight code in the field. The
+     previous file is kept as flight.toml.bak.
 
 It reuses LandOnAprilTag's real controller (compute_command), so the signs you
 confirm here are exactly the ones that will fly.
 
 Keys:  r/p/s/y toggle INVERT_ROLL/INVERT_PITCH/SWAP_XY/INVERT_YAW
         1/2/3/4 set PROBE_AXIS = roll/pitch/yaw/full
-        c print config    q quit
+        c SAVE to flight.toml    q quit (logs config, does NOT save)
 """
 
+import argparse
 import sys
 import math
 import time
@@ -44,6 +47,7 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import LandOnAprilTag as L
+import FlightConfig
 import FlightLog
 
 from pymavlink import mavutil
@@ -54,11 +58,11 @@ PROBE_AXIS = 'roll'          # 'roll' | 'pitch' | 'yaw' | 'full'
 
 
 def print_config(log=None):
-    """Dump the confirmed sign flags for copy-paste -- and into the log, since
-    these flags are the entire product of a probe run."""
+    """Record the confirmed sign flags -- into the log, since these flags are
+    the entire product of a probe run."""
     emit = log.event if log is not None else print
     emit("=" * 60)
-    emit("Confirmed signs -- paste into LandOnAprilTag.py:")
+    emit("Confirmed signs ('c' writes these to flight.toml):")
     emit(f"  INVERT_ROLL  = {L.INVERT_ROLL}")
     emit(f"  INVERT_PITCH = {L.INVERT_PITCH}")
     emit(f"  SWAP_XY      = {L.SWAP_XY}")
@@ -66,10 +70,40 @@ def print_config(log=None):
     emit("=" * 60)
 
 
-def main():
+def save_config(args, log):
+    """Write the live values out. Never raises -- losing a save must not end a
+    powered probe run, which is the expensive kind to have to repeat."""
+    print_config(log)
+    try:
+        FlightConfig.save(L, path=args.config, profile=args.profile, log=log)
+    except Exception as exc:
+        log.event("!! Could not write the config (%s). Nothing was changed; "
+                  "the flags above are still what this session is using.", exc)
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(
+        description="POWERED single-axis probe: confirms roll/pitch/yaw "
+                    "translation signs against the real airframe.")
+    return FlightConfig.config_args(p).parse_args(argv)
+
+
+def main(args=None):
     global PROBE_AXIS
 
+    args = args if args is not None else parse_args()
     log = FlightLog.open_log("BenchTiltProbe")
+
+    # Start from what the flight scripts would start from, so the signs this
+    # probe confirms are confirmed against the values that actually fly.
+    try:
+        FlightConfig.load_from_args(args, log, L)
+    except FlightConfig.ConfigError as exc:
+        log.event("!! Bad config -- refusing to probe on settings we cannot "
+                  "parse:\n%s", exc)
+        log.close()
+        return
+
     log.config(PROBE_AXIS=PROBE_AXIS, PROBE_MAX_TILT_DEG=PROBE_MAX_TILT_DEG,
                TYPE_MASK=L.TYPE_MASK, HOVER_THRUST=L.HOVER_THRUST,
                KP_TILT=L.KP_TILT, KD_TILT=L.KD_TILT, KP_YAW=L.KP_YAW,
@@ -280,7 +314,7 @@ def main():
             elif k == ord('4'):
                 PROBE_AXIS = 'full'
             elif k == ord('c'):
-                print_config(log)
+                save_config(args, log)
 
     except KeyboardInterrupt:
         log.event(">>> Ctrl-C -- stopping.")

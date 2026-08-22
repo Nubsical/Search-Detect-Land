@@ -8,6 +8,28 @@ AprilTag and land on it. Tools referenced:
 - **`BenchTiltProbe.py`** — POWERED, gentle, single-axis. Confirms the one thing a
   dry run can't: roll/pitch translation direction vs. camera mount.
 
+**Tuned values now live in `flight.toml`** (project root), not in the flight
+script. Both bench tools write it with `c`; every script reads it on startup.
+So the field workflow is *tune → press `c` → fly*, with no editing of flight
+code next to a live quad. Details:
+
+- The constants in `LandOnAprilTag.py` are still the **defaults and the
+  documentation** — all the reasoning stays there. `flight.toml` only overrides
+  a whitelist on top. **No file = exactly the old behaviour**, and deleting it
+  is the revert.
+- `--profile NAME` applies a `[profile.NAME]` section over the base, which is
+  how an indoor bench setup and an outdoor flight stop overwriting each other
+  (the exposure difference between them is ~5 stops — see §9).
+- `--no-config` ignores the file; `--config PATH` points somewhere else.
+- **Not overridable on purpose:** `TYPE_MASK`, `SEND_HZ`, `HOVER_THRUST`,
+  `DESCEND_THRUST`, the `COMMIT_*`/`MIN_TRACK_*` landing gates, and
+  `CAM_RES`/`SENSOR_MODE`. Those are decisions with reasoning attached (or, for
+  the last two, would silently invalidate the calibration), not knobs. A bad or
+  out-of-range file is **refused, not flown** — every script exits before
+  opening the camera.
+- Each run's log records which settings differed from the defaults, so a log
+  still tells you exactly what flew.
+
 Same safety gate as `SpinOnGuided.py` everywhere: commands only apply in
 `GUIDED_NOGPS` (channel-6 switch UP); flip DOWN → STABILIZE → instant manual
 control. The `armed` latch also refuses to act until it has seen a
@@ -165,9 +187,9 @@ The controller used to read the tag's camera-frame offset as "the quad is displa
 
       Instability sits near 485 ms of total delay, so 8.0 was inside 1.6× margin on a manoeuvre that ends with the aircraft touching the ground. `MAX_TILT_DEG = 8.0` is unchanged and still reachable — the clamp now engages at a 2.0 m offset instead of 1.0 m, far outside the `CENTRE_TOL_M` regime.
       **These are linearised estimates** (`a = g·θ`, assumed 75 ms FC response, ArduPilot's inner loop ignored). Confirm from the dataflash `ATT` message: `DesRoll` vs `Roll` during a centring attempt shows the real ringing. Still oscillating → lower further; sluggish with no overshoot → room to raise.
-- [x] `KP_YAW` — verified in §3. **`MAX_YAW_RATE_DEGS` partly settled**: §0 flew a sustained 45 deg/s yaw and the vehicle tracked it, so 45 is achievable — the airframe is not the limit. What is still untested is 45 deg/s *while centring*: rotating the camera swings the tag's x/y in frame, so the yaw loop and the tilt loop fight each other. Consider 25–30 for the first tag-tracking flight and raise once centring is stable. Not a bench call. Note `c` does NOT dump this one — edit `LandOnAprilTag.py` directly.
+- [x] `KP_YAW` — verified in §3. **`MAX_YAW_RATE_DEGS` partly settled**: §0 flew a sustained 45 deg/s yaw and the vehicle tracked it, so 45 is achievable — the airframe is not the limit. What is still untested is 45 deg/s *while centring*: rotating the camera swings the tag's x/y in frame, so the yaw loop and the tilt loop fight each other. Consider 25–30 for the first tag-tracking flight and raise once centring is stable. Not a bench call. Note there is no key binding to sweep this one live, but `c` *does* write it, so set it in `flight.toml` (or `LandOnAprilTag.py`) rather than expecting to tune it on the bench.
 - [x] `MAX_TILT_DEG` (cap on commanded roll/pitch). *(8.0 kept; only reached during deliberate fast waves.)*
-- [x] Press `c` to dump the tuned config, paste back into `LandOnAprilTag.py`. *(No gains changed, so defaults stand — nothing to paste.)*
+- [x] Press `c` to save the tuned config. *(No gains changed, so the defaults stand — nothing was written. As of the `flight.toml` change this writes the file the flight scripts read, instead of printing a block to paste into the flight script by hand.)*
 - [ ] **Re-check these in flight after the retune.** They should still be the right starting point — the FC's *angle* loop (`ATC_ANG_RLL/PIT_P = 4.5`) was not touched, so a commanded 5° still produces 5°. What changed is the rate loop underneath it, which was adding ±0.6° of 10 Hz jitter on top of every commanded angle. Expect the same gains to feel *cleaner*, not different. If they now feel sluggish, that is the rate retune being conservative (loop gain 0.52) and is AUTOTUNE's job to fix, not `KP_TILT`'s.
 
 ## 5. Thrust / altitude  *(bench props-off → tethered)*
@@ -289,5 +311,7 @@ left is all **behaviour under motion**, and none of it needs the gate cleared:
 4. Calibrate (#1) — props-off, can be done any time.
 5. `BenchDryRun.py` — detection sanity, yaw sign, gains, FPS (#3, #4, #7, #8, #9).
 6. `BenchTiltProbe.py` — roll/pitch signs (#2), tethered. *Needs the gate cleared.*
-7. Paste tuned flags/gains into `LandOnAprilTag.py`.
+7. Press `c` in whichever bench tool you finished in — it writes the tuned
+   flags/gains to `flight.toml`, which is what the flight scripts then read.
+   (Check the file afterwards; the previous one is kept as `flight.toml.bak`.)
 8. Props-off → tethered → free-flight, checking thrust/altitude (#5) and land handoff (#11) last.

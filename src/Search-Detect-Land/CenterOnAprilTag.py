@@ -84,6 +84,7 @@ import cv2
 # under LandOnAprilTag's __main__ guard).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import LandOnAprilTag as L
+import FlightConfig
 import FlightLog
 import FlightVideo
 
@@ -102,12 +103,23 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(
         description="Centre over an AprilTag while holding altitude "
                     "(never descends, never lands).")
-    return L.view_args(p).parse_args(argv)
+    return FlightConfig.config_args(L.view_args(p)).parse_args(argv)
 
 
 def main(args=None):
     args = args if args is not None else parse_args()
     log = FlightLog.open_log("CenterOnAprilTag")
+
+    # flight.toml, if present. Overrides land on LandOnAprilTag's globals --
+    # the same ones this script reads through `L.` -- so the single-source-of-
+    # truth property survives: bench and flight still share one set of values.
+    try:
+        FlightConfig.load_from_args(args, log, L)
+    except FlightConfig.ConfigError as exc:
+        log.event("!! Bad config -- refusing to fly on settings we cannot "
+                  "parse:\n%s", exc)
+        log.close()
+        return
 
     # How this run gets watched. Over SSH there is no display, so the preview
     # window switches itself off and the annotated view goes to the recording

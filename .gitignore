@@ -35,3 +35,8 @@ logs/
 
 # Windows alternate-data-stream junk (appears via WSL)
 *:Zone.Identifier
+
+# FlightConfig backups. `flight.toml` itself IS committed -- it holds measured
+# facts about this airframe (sign flags, lever arm, tag size) that belong in
+# the repo. The .bak is just the previous version a bench tool overwrote.
+flight.toml.bak

@@ -47,6 +47,7 @@ control -- it takes a deliberate flick DOWN then UP.
 import argparse
 import math
 import os
+import sys
 import time
 from pathlib import Path
 import pickle
@@ -58,6 +59,7 @@ from picamera2 import Picamera2
 from pymavlink import mavutil
 
 import FlightComms
+import FlightConfig
 import FlightLog
 import FlightVideo
 # Re-exported so CenterOnAprilTag / BenchTiltProbe keep reaching these through
@@ -226,6 +228,9 @@ LENS_POSITION = 0.0         # only used when AF_MODE == 0
 # COMMAND RATE
 # ======================================================================
 SEND_HZ = 10                # comfortably inside GUID_TIMEOUT (default 3 s)
+# DERIVED AT IMPORT TIME. Anything that changes SEND_HZ afterwards (a config
+# file, WatchAprilTag's CLI overrides) must recompute this too, or the override
+# silently does nothing -- see FlightConfig.refresh_derived().
 SEND_PERIOD = 1.0 / SEND_HZ
 
 # ======================================================================
@@ -849,12 +854,24 @@ def compute_command(offset_x, offset_y, offset_z, tag_yaw_deg, prev, dt,
 def parse_args(argv=None):
     p = argparse.ArgumentParser(
         description="Centre on an AprilTag, descend, and hand off to LAND.")
-    return view_args(p).parse_args(argv)
+    return FlightConfig.config_args(view_args(p)).parse_args(argv)
 
 
 def main(args=None):
     args = args if args is not None else parse_args()
     log = FlightLog.open_log("LandOnAprilTag")
+
+    # Apply flight.toml (if there is one) BEFORE anything reads these globals:
+    # open_camera/build_detector read them when called, and log.config below
+    # has to record what actually flew, not what the file's defaults were.
+    try:
+        FlightConfig.load_from_args(args, log, sys.modules[__name__])
+    except FlightConfig.ConfigError as exc:
+        log.event("!! Bad config -- refusing to fly on settings we cannot "
+                  "parse:\n%s", exc)
+        log.close()
+        return
+
     # Preview window and/or recording. Resolve BEFORE the config block so the
     # log records what this run could actually see.
     show_window, video = open_view(args, log)

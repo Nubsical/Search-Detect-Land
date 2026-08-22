@@ -105,6 +105,7 @@ import cv2
 # open the camera or MAVLink -- that lives under LandOnAprilTag's __main__ guard.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import LandOnAprilTag as L
+import FlightConfig
 import FlightLog
 import FlightVideo
 
@@ -201,6 +202,7 @@ def parse_args(argv=None):
                         "(0 = infinity, 1.0 = 1 m, 2.0 = 0.5 m). Try this if "
                         "capping exposure did not sharpen fast motion -- AF "
                         "hunting looks just like blur.")
+    FlightConfig.config_args(p)
     return p.parse_args(argv)
 
 
@@ -210,6 +212,10 @@ def apply_overrides(args, log):
     The camera/detector helpers read these module globals when they are called,
     which happens after this -- so setting them here is all that is needed, and
     nothing on disk is modified.
+
+    Runs AFTER flight.toml has been applied, so an explicit flag always beats
+    the file: the point of the flags is sweeping a setting in the field without
+    editing anything.
     """
     if args.tag_size is not None:
         L.TAG_SIZE = args.tag_size
@@ -232,6 +238,7 @@ def apply_overrides(args, log):
     if args.fixed_focus is not None:
         L.AF_MODE = 0
         L.LENS_POSITION = args.fixed_focus
+    FlightConfig.refresh_derived(L)     # keep SEND_PERIOD in step with SEND_HZ
     log.config(TAG_SIZE=L.TAG_SIZE, TARGET_TAG_ID=L.TARGET_TAG_ID,
                CAM_RES=L.CAM_RES, SENSOR_MODE=L.SENSOR_MODE,
                QUAD_DECIMATE=L.QUAD_DECIMATE, QUAD_SIGMA=L.QUAD_SIGMA,
@@ -498,6 +505,15 @@ def main(args=None):
     log = FlightLog.open_log("WatchAprilTag")
     log.event("PASSIVE WATCH -- no flight commands are sent. Safe to run while "
               "hand-flying in STABILIZE.")
+    # flight.toml first, then the CLI flags on top of it. This script sends
+    # nothing, so a bad config is a reason to stop rather than a hazard -- but
+    # stopping still beats silently watching with settings you did not choose.
+    try:
+        FlightConfig.load_from_args(args, log, L)
+    except FlightConfig.ConfigError as exc:
+        log.event("!! Bad config:\n%s", exc)
+        log.close()
+        return
     apply_overrides(args, log)
 
     show_window, video = L.open_view(args, log)

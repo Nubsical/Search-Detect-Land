@@ -18,7 +18,10 @@ Use it to:
   3. TUNE GAINS: move the tag to a realistic offset and check the commanded
      roll/pitch aren't slammed to the MAX_TILT clamp (too hot) or barely moving
      (too soft). Adjust KP/KD live with the keys below.
-  4. Dump a config block (press 'c') to paste straight back into LandOnAprilTag.
+  4. SAVE what you tuned (press 'c'). It writes flight.toml at the project
+     root, which every flight script reads on startup -- so the values you just
+     confirmed are the values that fly, with no editing of flight code in the
+     field. The previous file is kept as flight.toml.bak.
 
 NOTE: the translation SIGN of roll/pitch (does +roll move the quad toward the
 tag or away?) depends on how the camera is bolted on and CANNOT be confirmed
@@ -30,9 +33,10 @@ Keys:
   s  toggle SWAP_XY          y  toggle INVERT_YAW
   [ ]  KP_TILT  -/+          - =  KD_TILT  -/+
   ; '  KP_YAW   -/+          , .  MAX_TILT_DEG  -/+
-  c  print config block      q  quit (also prints config)
+  c  SAVE to flight.toml     q  quit (prints config, does NOT save)
 """
 
+import argparse
 import sys
 import math
 import time
@@ -45,11 +49,12 @@ import cv2
 # camera or MAVLink -- that all lives under LandOnAprilTag's __main__ guard.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import LandOnAprilTag as L
+import FlightConfig
 
 
 def print_config():
     print("\n" + "=" * 60)
-    print("Paste these into LandOnAprilTag.py:")
+    print("Current values (press 'c' to write them to flight.toml):")
     print(f"  INVERT_ROLL  = {L.INVERT_ROLL}")
     print(f"  INVERT_PITCH = {L.INVERT_PITCH}")
     print(f"  SWAP_XY      = {L.SWAP_XY}")
@@ -61,7 +66,35 @@ def print_config():
     print("=" * 60 + "\n")
 
 
-def main():
+def save_config(args):
+    """Write the live values out. Never raises -- a failed save must not end
+    a bench session that is halfway through confirming sign flags."""
+    print_config()
+    try:
+        FlightConfig.save(L, path=args.config, profile=args.profile)
+    except Exception as exc:
+        print(f"!! Could not write the config ({exc}). Nothing was changed; "
+              f"the values above are still what this session is using.")
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(
+        description="Dry-run the real controller against the live camera. "
+                    "Sends NOTHING to the flight controller.")
+    return FlightConfig.config_args(p).parse_args(argv)
+
+
+def main(args=None):
+    args = args if args is not None else parse_args()
+
+    # Start from whatever the flight scripts would start from, so a session
+    # here tunes the values that actually fly rather than the file defaults.
+    try:
+        FlightConfig.load_from_args(args, None, L)
+    except FlightConfig.ConfigError as exc:
+        print(f"!! Bad config:\n{exc}")
+        return
+
     camera_matrix, dist_coeffs, camera_params = L.load_calibration()
     map1, map2 = L.build_undistort_maps(camera_matrix, dist_coeffs)
     picam2 = L.open_camera()
@@ -167,7 +200,7 @@ def main():
             elif k == ord('.'):
                 L.MAX_TILT_DEG += 1.0
             elif k == ord('c'):
-                print_config()
+                save_config(args)
 
     finally:
         picam2.stop()
