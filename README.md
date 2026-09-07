@@ -1,28 +1,89 @@
 # Search-Detect-Land
 
-An autonomous quadcopter that detects AprilTag markers and lands on them using onboard computer vision and MAVLink-controlled flight.
+An autonomous quadcopter that detects AprilTag markers with an onboard camera,
+estimates its position relative to them, and commands ArduPilot over MAVLink2 to
+centre and land on the tag.
 
-## Status
+An old racing quad from middle school, converted. The point is hands-on
+experience with hardware-software integration, computer vision, real-time
+control, and embedded systems before college — in a real environment (an
+isolated parking lot), not a simulator.
 
-- Adjusting ArduPilot for flight/combatting yaw offset resulting in spinning. 
-- Developing power solution for Raspberry Pi 5 companion computer, independent vs dependent power source (leaning independent)
+## Status — 2026-09-07
 
-## Overview
+**Working and verified in flight:**
 
-An old racing quad from middle school converted into an autonomous landing platform, utilizing a Raspberry Pi 5 companion computer to detect AprilTag markers via onboard camera, calculating relative pose, and commanding ArduPilot through MAVLink2 to descend onto target. 
+- ArduPilot migration complete; `SET_ATTITUDE_TARGET` in GUIDED_NOGPS is
+  confirmed accepted by the FC (the quad responds to commanded attitude).
+- Perception pipeline: camera calibrated (RMS 0.56 px), tag detection at
+  100% of frames at 1.5 m, pose estimation, attitude de-rotation.
+- Rate-loop retune: the 10 Hz limit cycle that shook the airframe on every
+  flight is gone (roll oscillation RMS 20.8 → 1.8 °/s, verified log-to-log).
+- Full logging on both sides — what the Pi commanded and saw (`logs/*.csv`,
+  `*.log`, annotated `*.mp4`) and what the FC recorded internally (`*.bin`).
 
-I plan to eventually migrate computer vision to a Jetson Orin Nano with CUDA acceleration to efficiently grow from a landing target system to a moving target tracking system. The project is both for fun and to help me get hands on experience with hardware-software integration, computer vision, real time control, and embedded systems before college, in a real world environment (an isolated parking-lot)
+**In progress:** closed-loop centring over a tag. It has flown; the yaw loop
+was too aggressive and fought the tilt loop, so `MAX_YAW_RATE_DEGS` came down
+45 → 25. Not yet re-flown.
+
+**Open blockers:**
+
+1. **IMU1 accelerometer is bad and temperature-dependent** — +1.9% error against
+   gravity at 36 °C, +11.5% at 66 °C. The board self-heats ~30 °C above ambient
+   while idling on the ground, so this blocked arming outright in log 85 (nine
+   "Accels inconsistent" rejections, zero flights). Real fix is `INS_TCAL`
+   temperature calibration; the workaround is to arm promptly after power-up.
+2. **Camera needs soft-mounting** — see the vibration note below.
+3. Roll/pitch sign conventions are confirmed on the bench but not yet under
+   power (`BenchTiltProbe.py`, gated behind #1).
 
 ## Architecture
 
-*Diagram coming tomorrow*
+```
+                    Raspberry Pi 5 (companion computer)
+   ┌───────────────────────────────────────────────────────────────┐
+   │  Camera Module 3 (IMX708, MIPI CSI)                           │
+   │     └─ 2304×1296, full FOV, continuous AF, highlight-priority AE
+   │            │                                                  │
+   │            ▼                                                  │
+   │  pupil-apriltags  tag36h11 detect()  ~125 ms                  │
+   │            │                                                  │
+   │            ▼                                                  │
+   │  Pose estimation → tag position in camera frame (x, y, z, yaw)│
+   │            │      (intrinsics from resources/calibration/)    │
+   │            ▼                                                  │
+   │  De-rotation: subtract z·tan(tilt) using the FC's own attitude│
+   │            │   — removes the phantom offset a tilted quad sees│
+   │            ▼                                                  │
+   │  PD controller → commanded roll / pitch / yaw-rate / thrust   │
+   └────────────┼──────────────────────────────────────────────────┘
+                │  MAVLink2, SET_ATTITUDE_TARGET @ loop rate (5.6 Hz)
+                │  UART /dev/ttyAMA0 ↔ FC SERIAL6, 115200
+   ┌────────────▼──────────────────────────────────────────────────┐
+   │  GEPRC Taker H743 — ArduCopter 4.6.3                          │
+   │     GUIDED_NOGPS: attitude + climb-rate control, no position  │
+   │     estimate of its own. The camera is the ONLY position ref. │
+   └───────────────────────────────────────────────────────────────┘
+                │  ATTITUDE / EXTENDED_SYS_STATE telemetry back up
+                └──────────────────────────────────────────────────►
+```
+
+**Safety gate, in every script that commands the vehicle:** commands only apply
+in GUIDED_NOGPS (channel-6 switch UP). Flip it down → STABILIZE → instant manual
+control. The scripts also refuse to act until they have seen a non-GUIDED_NOGPS
+mode once since starting, so a script launched with the switch already up cannot
+grab a vehicle mid-flight.
+
+There is no GPS and no optical flow. If the tag is lost, nothing is observing
+position — so tag loss while high or off-centre means hover level indefinitely
+and wait for the pilot, never blind-descend.
 
 ## Hardware
 
 | Component | Part |
 |---|---|
 | Frame | Mark4 7" |
-| Flight Controller | GEPRC Taker H743 (running ArduPilot) |
+| Flight Controller | GEPRC Taker H743 (ArduCopter 4.6.3) |
 | ESC | GEPRC Taker PDB, 4-in-1, 60A |
 | Motors | 4× 1300KV |
 | Battery | 6S LiPo, 22.2V, 1800mAh |
@@ -30,30 +91,142 @@ I plan to eventually migrate computer vision to a Jetson Orin Nano with CUDA acc
 | Camera | Raspberry Pi Camera Module 3 (IMX708, MIPI CSI) |
 | Companion Power | Geekworm X1200 UPS HAT, 2× 18650 Li-ion |
 
+Measured hover throttle is **14.7%** — 1300KV motors on 7" props off a 6S pack
+is hugely overpowered for this airframe, and that single number explains most of
+the tuning problems below.
 
-### Power System Notes
+### Power system — resolved
 
-Initial attempt: power Pi 5 from main 6S battery via buck converter tapping power from ESC's battery rail/steps down to 5V 5A, capacitor, fuse, and USB PD controller. Output was electrically noisy and unreliable under high throttles.
+First attempt tapped the ESC's battery rail through a buck converter to 5V 5A,
+with a capacitor, fuse, and USB PD controller. Output was electrically noisy and
+unreliable at high throttle.
 
-Switched to Geekworm X1200 UPS HAT with dedicated 2× 18650 cells. Independent power means motor noise can't affect the Pi, and the UPS gives clean shutdown behavior. Though it adds weight, the tradeoff was worth it for stability/not breaking $100 worth of tech.
+Now on a Geekworm X1200 UPS HAT with dedicated 18650 cells. Independent power
+means motor noise cannot reach the Pi, and the UPS gives clean shutdown
+behaviour. It costs weight; worth it.
 
-### Flight Stack Migration
+### Flight stack migration — done
 
-Initial bring-up was on Betaflight to validate frame, motors, and basic flight 
-mechanics. Once manual flight was stable, project moved to ArduPilot for the 
-autonomous work. Betaflight has limited support for autonomous flight modes and external position commands. However, ArduPilot is built for it.
+Bring-up was on Betaflight to validate frame, motors, and basic flight. Once
+manual flight was stable the project moved to ArduPilot, which supports
+autonomous modes and external attitude commands that Betaflight does not.
 
-## Software Stack
+## Engineering notes
 
-- ArduPilot (flight controller firmware)
-- Python on RPi for perception + MAVLink bridge
-- pymavlink for FC communication
-- AprilTag detection library
+The interesting part of this project has been diagnosing failures from flight
+logs rather than guessing at them. The main ones:
 
-## Repo Structure
+**A 10 Hz rate-loop limit cycle, not "vibration."** The airframe shook on every
+flight. Props were replaced; nothing changed, because it was never mechanical —
+VIBE means sat at ~2 m/s² with no clipping. Reading the dataflash logs: gyro
+±43 °/s at 10 Hz, D term 1.4× the P term, plant gain 198 °/s per unit output at
+212° of lag → **loop gain 0.99**, i.e. a marginally stable loop. ArduPilot's
+default gains are tuned for a vehicle that hovers near 50% throttle, not 11%.
+Retuning dropped roll oscillation RMS **20.79 → 1.80 °/s** and pitch
+**23.62 → 1.43 °/s**, with the 9.8 Hz spectral peak gone entirely.
 
-- `src/` — Python source code
-- `resources/calibration/` — camera calibration files
+**A crash caused by a throttle floor above hover thrust.** `MOT_THST_HOVER` was
+0.3297 while real hover throttle was 0.108 at the time (0.147 now — the
+airframe has since gained weight). ArduPilot floors *average* throttle
+at `MOT_THST_HOVER × ATC_THR_MIX_MAX` = 0.165 to preserve attitude authority —
+above hover, so the vehicle climbs no matter what you command. In AltHold with
+the throttle stick on the bottom stop it climbed 1.3 → 8.0 m at 2.5 m/s. The
+oscillation above is what kept the attitude controller busy enough to trigger
+it. Both fixed.
+
+**Attitude commands that the FC silently discarded.** Every `SET_ATTITUDE_TARGET`
+was being thrown away before reaching the attitude controller. Cause, found by
+reading the ArduPilot source at the exact tag this vehicle runs: the three
+body-rate ignore bits in `type_mask` must be *all* set or *all* clear, and the
+partial mask every tutorial shows hits an "ill-defined body rates" branch. Also:
+the target quaternion's yaw is an **absolute** earth-frame heading, so `yaw=0`
+means "point north," not "hold current heading."
+
+**The FC lost a committed parameter write.** Twenty verified parameter edits
+reverted between sessions with no reflash. `STAT_RUNTIME` went *backwards*
+(31660 → 31257), which a firmware-written monotonic counter cannot do unless
+parameter storage rolled back. Consequence for the workflow: on this board a
+param write is unproven until you power-cycle and read it back, and every new
+log gets its boot parameter dump diffed against the intended file before the
+flight is analysed as a test of anything.
+
+**The tag was invisible in daylight, and it was exposure.** One outdoor flight
+decoded the tag **0 times in 569 frames** with it plainly in view. Auto-exposure
+meters the scene average, grass sits at a textbook mid-grey, and the white paper
+went off the top of the range — 55% of the tag at ≥250, no black border left, so
+no quad for the detector to find. Fixed with highlight-priority AE and −2 EV;
+clipping went from 1.9% of the frame to 0.03%.
+
+**The FC's gyro is not a proxy for the camera's vibration environment.**
+Rolling-shutter jello in the flight video — measured at 2.5 ripple cycles per
+frame against the sensor's 17.8 ms readout — puts the camera's dominant
+vibration at **~139 Hz**. The FC's own gyro in that band predicts 0.1 px of image
+displacement; the video shows 20–100× that. The FC sits on a damped mount and the
+camera is bolted rigidly to the frame. Low VIBE numbers say nothing about what
+the camera sees. Fix is silicone O-ring mounting targeting a ~30–50 Hz mount
+resonance.
+
+**Loop delay, not gain, was the limiting factor on the centring controller.**
+The vision loop runs at 5.6 fps, and tilt commands *acceleration*, so the
+controller closes a double integrator through ~309 ms of dead time (exposure and
+readout, 125 ms `detect()`, frame quantisation, MAVLink and FC response). At the
+bench-tuned `KP_TILT = 8.0` that left ~12° of phase margin on a manoeuvre that
+ends with the aircraft touching the ground. Halving it to 4.0 restores 30°;
+raising the frame rate alone would only have reached 19°.
+
+## Software
+
+- **ArduPilot / ArduCopter 4.6.3** — flight controller firmware
+- **Python 3.10+** on the Pi — perception, control, MAVLink bridge
+- **pupil-apriltags** (`tag36h11`), **OpenCV**, **NumPy** — detection and pose
+- **Picamera2** — camera control (exposure, AE constraint mode, autofocus)
+- **pymavlink** — MAVLink2 to the flight controller
+- **uv** — dependency management
+
+### Repo structure
+
+```
+src/Search-Detect-Land/
+  LandOnAprilTag.py     the full pipeline: detect → pose → de-rotate → command →
+                        descend → hand off to LAND. Also the canonical home of
+                        every tuning constant and the reasoning behind it.
+  CenterOnAprilTag.py   holds altitude and only centres. Never descends.
+  WatchAprilTag.py      passive. SENDS NOTHING — safe in any flight mode. Records
+                        what the camera saw during a manual flight.
+  BenchDryRun.py        runs the real controller against the live camera and
+                        sends nothing to the FC. Live gain/sign tuning, props on.
+  BenchTiltProbe.py     powered, single-axis, gentle. Confirms translation signs
+                        that a dry run cannot.
+  SpinOnGuided.py       minimal GUIDED_NOGPS proof-of-acceptance test.
+  CalibrateCamera.py    chessboard generation → capture → solve → verify.
+  FlightComms.py        shared MAVLink: Pi→FC round-trip check, ground gate,
+                        message intervals. The pre-flight self-test every
+                        commanding script runs.
+  FlightConfig.py       flight.toml loading, validation, and profiles.
+  FlightLog.py          per-run .log + .csv
+  FlightVideo.py        annotated video recording
+  FetchFcLogs.py        pulls and summarises the FC's own dataflash .BIN logs
+  TESTING_CHECKLIST.md  what has been verified, how, and what is still assumed
+resources/calibration/  intrinsics, capture set, calibration record
+resources/params/       ArduPilot parameter sets
+logs/                   flight logs — Pi-side CSV/log/MP4 and FC-side .BIN
+```
+
+### Configuration
+
+Tuned values live in `flight.toml` at the project root, not in the flight
+script. Both bench tools write it (press `c`); every script reads it at startup.
+The field workflow is **tune → press `c` → fly**, with no editing of flight code
+next to a live quad.
+
+The constants in `LandOnAprilTag.py` remain the defaults and the documentation —
+`flight.toml` only overrides a whitelist on top, so no file means exactly the
+default behaviour and deleting it is the revert. Some values are deliberately
+*not* overridable (`TYPE_MASK`, the landing gates, `CAM_RES`) because they are
+decisions with reasoning attached, or would silently invalidate the calibration.
+A malformed or out-of-range config is refused before the camera is opened, and
+each run's log records which settings differed from the defaults — so a log
+always says exactly what flew.
 
 ## Milestones
 
@@ -61,13 +234,38 @@ autonomous work. Betaflight has limited support for autonomous flight modes and 
 - [x] AprilTag detection running on Pi 5 standalone
 - [x] MAVLink2 over UART6, telemetry working
 - [x] CV-triggered arming on the bench
-- [x]  Position estimation from AprilTag pose (Pi-side)
-- [ ] ArduPilot migration
-- [ ] Position commands quad from tag pose
-- [ ] Autonomous landing on stationary tag
-- [ ] Jetson migration + CUDA acceleration
+- [x] Camera calibration (RMS 0.56 px, 27/30 views, HFOV ≈ 68°)
+- [x] Position estimation from AprilTag pose (Pi-side)
+- [x] ArduPilot migration + GUIDED_NOGPS attitude control confirmed in flight
+- [x] Rate-loop retune — 10 Hz limit cycle eliminated, verified log-to-log
+- [x] Attitude de-rotation of the tag sighting *(implemented, not yet flown)*
+- [ ] Closed-loop centring over a stationary tag *(flown once, retuned, re-fly pending)*
+- [ ] Autonomous landing on a stationary tag
+- [ ] Jetson Orin Nano migration + CUDA acceleration
 - [ ] Moving target / chase
 
-## Current Progress
-Temporarily writing my progress here. Tried getting logs working on the onboard storage by treating it as "Block" storage (dataflash) on Ardupilot's backend storage parameter. Apparently it should treated as SD card storage.
-Since I just got logging working going to do a test flight, get the logs from that, and diagnose why pitch forward goes backward and vice versa (pitch left/right and yaw work normally)
+## Running it
+
+```bash
+uv sync
+
+# Passive — safe in any flight mode, sends nothing to the FC.
+python3 WatchAprilTag.py
+
+# Bench tuning — real controller, live camera, nothing sent to the FC.
+python3 BenchDryRun.py          # needs a display; press c to save flight.toml
+
+# Camera calibration
+python3 CalibrateCamera.py board    # print the chessboard at 100% scale
+python3 CalibrateCamera.py all      # capture ~20 views and solve
+python3 CalibrateCamera.py verify
+
+# Commands the vehicle. Read TESTING_CHECKLIST.md first.
+python3 CenterOnAprilTag.py     # holds altitude, only centres
+python3 LandOnAprilTag.py       # the full thing
+```
+
+Anything that commands the vehicle self-tests on startup — it round-trips a
+parameter read to prove the Pi→FC direction works (receiving telemetry only ever
+proved FC→Pi, and that is the half that fails silently), and warns if control
+starts while the FC still reports `ON_GROUND`.
