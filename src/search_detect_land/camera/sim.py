@@ -49,7 +49,7 @@ import time
 import cv2
 import numpy as np
 
-from PiCamera import Frame
+from search_detect_land.camera.pi import Frame
 
 
 class SimCameraError(RuntimeError):

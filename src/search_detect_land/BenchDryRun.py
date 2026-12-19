@@ -47,10 +47,9 @@ import cv2
 # Import the REAL flight code so this tool uses the identical controller,
 # helpers and tunables (single source of truth). Importing does NOT open the
 # camera or MAVLink -- that all lives under LandOnAprilTag's __main__ guard.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import LandOnAprilTag as L
-import Platform
-import FlightConfig
+from search_detect_land.missions import LandOnAprilTag as L
+from search_detect_land import Platform
+from search_detect_land import FlightConfig
 
 
 def print_config():

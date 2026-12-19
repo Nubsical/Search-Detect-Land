@@ -5,8 +5,8 @@ This is the one file that knows the difference. Everything else -- detector,
 controller, safety gates, logging -- is the same code in both places, which is
 the whole point: what you test in the sim is what flies.
 
-    python LandOnAprilTag.py           # real: Pi camera, /dev/ttyAMA0
-    python LandOnAprilTag.py --sim     # sim:  Gazebo camera, SITL over TCP
+    python missions/LandOnAprilTag.py           # real: Pi camera, /dev/ttyAMA0
+    python missions/LandOnAprilTag.py --sim     # sim:  Gazebo camera, SITL over TCP
 
 `--sim` works on every script that takes --config/--profile (LandOnAprilTag,
 CenterOnAprilTag, WatchAprilTag, BenchDryRun, BenchTiltProbe), because
@@ -14,10 +14,10 @@ FlightConfig adds it.
 
 What a platform decides
 -----------------------
-  CAMERA              "pi" -> PiCamera.py, "sim" -> SimCamera.py
+  CAMERA              "pi" -> camera/pi.py, "sim" -> camera/sim.py
   CONNECTION_STRING   where the flight controller is
   BAUD_RATE           serial speed (ignored for tcp:/udp: links)
-  SIM_CAMERA_*        sim only -- see SimCamera.py
+  SIM_CAMERA_*        sim only -- see camera/sim.py
 
 How it combines with flight.toml
 --------------------------------
@@ -96,9 +96,9 @@ def open_camera(cfg, log=None):
     """
     kind = getattr(cfg, "CAMERA", "pi")
     if kind == "pi":
-        from PiCamera import PiCamera
+        from search_detect_land.camera.pi import PiCamera
         return PiCamera(cfg, log)
     if kind == "sim":
-        from SimCamera import SimCamera
+        from search_detect_land.camera.sim import SimCamera
         return SimCamera(cfg, log)
     raise ValueError(f"unknown CAMERA {kind!r} (expected 'pi' or 'sim')")

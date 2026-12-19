@@ -55,14 +55,14 @@ import numpy as np
 from pupil_apriltags import Detector
 from pymavlink import mavutil
 
-import FlightComms
-import FlightConfig
-import FlightLog
-import FlightVideo
-import Platform
+from search_detect_land import FlightComms
+from search_detect_land import FlightConfig
+from search_detect_land import FlightLog
+from search_detect_land import FlightVideo
+from search_detect_land import Platform
 # Re-exported so CenterOnAprilTag / BenchTiltProbe keep reaching these through
 # `L.` -- this module is their shared config + helper surface.
-from FlightComms import (GroundGate, check_tx_path, read_param,
+from search_detect_land.FlightComms import (GroundGate, check_tx_path, read_param,
                          request_message_interval)
 
 # ======================================================================
@@ -472,7 +472,7 @@ def clamp(v, lo, hi):
 # ----------------------------------------------------------------------
 # Detector -- shared so LandOnAprilTag and the bench tools all detect
 # identically. The camera itself (calibration, undistort, Picamera2 setup)
-# lives in PiCamera.py; the camera SETTINGS stay in this file, above.
+# lives in camera/pi.py; the camera SETTINGS stay in this file, above.
 # ----------------------------------------------------------------------
 def build_detector():
     """The tag36h11 detector, configured identically everywhere."""
@@ -760,7 +760,7 @@ def main(args=None):
     gate = GroundGate(log)
     gate.request(mav)
 
-    # ---- Camera (PiCamera.py or SimCamera.py, per Platform.py) + detector ----
+    # ---- Camera (camera/pi.py or camera/sim.py, per Platform.py) + detector ----
     camera = Platform.open_camera(sys.modules[__name__], log).start()
     camera_params = camera.camera_params
     detector = build_detector()

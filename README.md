@@ -186,18 +186,23 @@ raising the frame rate alone would only have reached 19°.
 ### Repo structure
 
 ```
-src/search_detect_land/
-  LandOnAprilTag.py     the full pipeline: detect → pose → de-rotate → command →
+src/search_detect_land/   the package (installed by `uv sync`)
+  missions/             the scripts that command the quad in GUIDED_NOGPS
+    LandOnAprilTag.py   the full pipeline: detect → pose → de-rotate → command →
                         descend → hand off to LAND. Also the canonical home of
                         every tuning constant and the reasoning behind it.
-  CenterOnAprilTag.py   holds altitude and only centres. Never descends.
+    CenterOnAprilTag.py holds altitude and only centres. Never descends.
+    SpinOnGuided.py     minimal GUIDED_NOGPS proof-of-acceptance test.
+  camera/               frame sources, picked by Platform.py
+    pi.py               Pi Camera Module 3 (calibration, undistort, exposure)
+    sim.py              Gazebo camera sensor, same interface (--sim)
+  Platform.py           real quad vs simulator: camera + FC link
   WatchAprilTag.py      passive. SENDS NOTHING — safe in any flight mode. Records
                         what the camera saw during a manual flight.
   BenchDryRun.py        runs the real controller against the live camera and
                         sends nothing to the FC. Live gain/sign tuning, props on.
   BenchTiltProbe.py     powered, single-axis, gentle. Confirms translation signs
                         that a dry run cannot.
-  SpinOnGuided.py       minimal GUIDED_NOGPS proof-of-acceptance test.
   CalibrateCamera.py    chessboard generation → capture → solve → verify.
   FlightComms.py        shared MAVLink: Pi→FC round-trip check, ground gate,
                         message intervals. The pre-flight self-test every
@@ -207,6 +212,7 @@ src/search_detect_land/
   FlightVideo.py        annotated video recording
   FetchFcLogs.py        pulls and summarises the FC's own dataflash .BIN logs
   TESTING_CHECKLIST.md  what has been verified, how, and what is still assumed
+  testing/              early prototypes, kept for reference
 resources/calibration/  intrinsics, capture set, calibration record
 resources/params/       ArduPilot parameter sets
 logs/                   flight logs — Pi-side CSV/log/MP4 and FC-side .BIN
@@ -247,7 +253,9 @@ always says exactly what flew.
 ## Running it
 
 ```bash
-uv sync
+uv sync                          # also installs this package (editable)
+source .venv/bin/activate
+cd src/search_detect_land
 
 # Passive — safe in any flight mode, sends nothing to the FC.
 python3 WatchAprilTag.py
@@ -261,8 +269,8 @@ python3 CalibrateCamera.py all      # capture ~20 views and solve
 python3 CalibrateCamera.py verify
 
 # Commands the vehicle. Read TESTING_CHECKLIST.md first.
-python3 CenterOnAprilTag.py     # holds altitude, only centres
-python3 LandOnAprilTag.py       # the full thing
+python3 missions/CenterOnAprilTag.py     # holds altitude, only centres
+python3 missions/LandOnAprilTag.py       # the full thing
 ```
 
 Anything that commands the vehicle self-tests on startup — it round-trips a

@@ -123,8 +123,8 @@ from pymavlink import mavutil
 import math
 import time
 
-import FlightLog
-from FlightComms import GroundGate, check_tx_path, request_message_interval
+from search_detect_land import FlightLog
+from search_detect_land.FlightComms import GroundGate, check_tx_path, request_message_interval
 
 # --- CONNECTION ---
 CONNECTION_STRING = '/dev/ttyAMA0'

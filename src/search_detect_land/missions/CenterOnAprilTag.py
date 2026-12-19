@@ -60,9 +60,9 @@ way the quad has to move, the pose numbers -- goes to TWO places:
     frame is the same clock as the CSV's `t` column, so video and numbers line
     up. `scp` it off the Pi when you land.
 
-    $ python3 CenterOnAprilTag.py                 # record, no window over SSH
-    $ python3 CenterOnAprilTag.py --no-video      # logs only
-    $ python3 CenterOnAprilTag.py --video-width 640 --video-fps 5   # smaller
+    $ python3 missions/CenterOnAprilTag.py                 # record, no window over SSH
+    $ python3 missions/CenterOnAprilTag.py --no-video      # logs only
+    $ python3 missions/CenterOnAprilTag.py --video-width 640 --video-fps 5   # smaller
 
   !!  BENCH-TEST FIRST, PROPS OFF.  !!
   Confirm the sign conventions with BenchDryRun.py / BenchTiltProbe.py before
@@ -82,13 +82,12 @@ import cv2
 # controller and -- critically -- the same sign conventions and gains that the
 # landing run uses. Importing does NOT open the camera or MAVLink (that lives
 # under LandOnAprilTag's __main__ guard).
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import LandOnAprilTag as L
-import Platform
-import FlightComms
-import FlightConfig
-import FlightLog
-import FlightVideo
+from search_detect_land.missions import LandOnAprilTag as L
+from search_detect_land import Platform
+from search_detect_land import FlightComms
+from search_detect_land import FlightConfig
+from search_detect_land import FlightLog
+from search_detect_land import FlightVideo
 
 from pymavlink import mavutil
 

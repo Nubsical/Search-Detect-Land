@@ -17,3 +17,7 @@ dependencies = [
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
+
+# The importable package lives in src/search_detect_land/ ("src layout").
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -61,7 +61,7 @@ from pymavlink import mavutil
 
 # Reuse the connection settings so there is one place to change them.
 try:
-    import LandOnAprilTag as L
+    from search_detect_land.missions import LandOnAprilTag as L
     CONNECTION_STRING = L.CONNECTION_STRING
     BAUD_RATE = L.BAUD_RATE
 except Exception:      # importing pulls in cv2/picamera2; fall back if absent

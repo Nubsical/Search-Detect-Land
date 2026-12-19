@@ -45,12 +45,11 @@ from pathlib import Path
 
 import cv2
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import LandOnAprilTag as L
-import Platform
-import FlightComms
-import FlightConfig
-import FlightLog
+from search_detect_land.missions import LandOnAprilTag as L
+from search_detect_land import Platform
+from search_detect_land import FlightComms
+from search_detect_land import FlightConfig
+from search_detect_land import FlightLog
 
 from pymavlink import mavutil
 

@@ -75,10 +75,9 @@ import numpy as np
 # sensor mode it will fly with (single source of truth -- see BenchDryRun). On a
 # non-Pi machine this import fails on picamera2/pymavlink, which is fine as long as
 # you are only running `board` or `solve --from-dir`.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    import LandOnAprilTag as L
-    import PiCamera as PC
+    from search_detect_land.missions import LandOnAprilTag as L
+    from search_detect_land.camera import pi as PC
     CAM_RES = L.CAM_RES
 except Exception as _import_err:            # noqa: BLE001 - want the message, not the type
     L = None

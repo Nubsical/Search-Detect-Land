@@ -103,13 +103,12 @@ import cv2
 # Import the REAL flight code so this tool uses the identical camera, calibration
 # and detector as the flight scripts (single source of truth). Importing does NOT
 # open the camera or MAVLink -- that lives under LandOnAprilTag's __main__ guard.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import LandOnAprilTag as L
-import Platform
-import FlightComms
-import FlightConfig
-import FlightLog
-import FlightVideo
+from search_detect_land.missions import LandOnAprilTag as L
+from search_detect_land import Platform
+from search_detect_land import FlightComms
+from search_detect_land import FlightConfig
+from search_detect_land import FlightLog
+from search_detect_land import FlightVideo
 
 from pymavlink import mavutil
 

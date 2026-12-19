@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 
 # <project root>/resources/calibration -- written by CalibrateCamera.py.
-CALIBRATION_DIR = Path(__file__).resolve().parents[2] / "resources" / "calibration"
+CALIBRATION_DIR = Path(__file__).resolve().parents[3] / "resources" / "calibration"
 
 
 @dataclass

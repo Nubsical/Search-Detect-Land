@@ -62,7 +62,7 @@ setups stop having to overwrite each other.
 
 Usage
 -----
-    import FlightConfig
+    from search_detect_land import FlightConfig
     FlightConfig.load_from_args(args, log, L)      # after parsing, before use
 
     parser = FlightConfig.config_args(parser)      # adds --config/--profile/
@@ -424,7 +424,7 @@ def save(module, path=None, profile=None, log=None):
     # keep whatever the file already said (or stay out of it) -- Platform.py.
     platform_owned = set()
     if getattr(module, "PLATFORM", "real") != "real":
-        import Platform
+        from search_detect_land import Platform
         platform_owned = set(Platform.PLATFORM_KEYS)
 
     lines = [_FILE_HEADER]
@@ -512,6 +512,6 @@ def load_from_args(args, log, module):
     # AFTER the config, so the sim's link/camera win over anything the file
     # says -- see Platform.py.
     if getattr(args, "sim", False):
-        import Platform
+        from search_detect_land import Platform
         Platform.apply(module, "sim", log)
     return values
