@@ -43,10 +43,10 @@ Same deal as the other scripts: no DISPLAY means no preview window (cv2.imshow
 would raise), so the annotated view goes to the .mp4 instead. `scp` it off the
 Pi when you land -- that recording IS the deliverable here.
 
-    $ python3 WatchAprilTag.py                  # record, no window over SSH
-    $ python3 WatchAprilTag.py --no-mavlink     # bench: camera only, no FC
-    $ python3 WatchAprilTag.py --quad-sigma 0.0 --tag-size 0.20   # try knobs
-    $ python3 WatchAprilTag.py --ev -2                # stop the tag clipping
+    $ python3 tools/WatchAprilTag.py                  # record, no window over SSH
+    $ python3 tools/WatchAprilTag.py --no-mavlink     # bench: camera only, no FC
+    $ python3 tools/WatchAprilTag.py --quad-sigma 0.0 --tag-size 0.20   # try knobs
+    $ python3 tools/WatchAprilTag.py --ev -2                # stop the tag clipping
 
 Tag in frame but not decoding?
 ------------------------------

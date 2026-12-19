@@ -130,10 +130,10 @@ non-GUIDED_NOGPS mode once since the process started.
 ---
 
 ## 1. Camera calibration — `CalibrateCamera.py`  ✅ *done 2026-07-26*
-- [x] `python CalibrateCamera.py board` → print `resources/calibration/chessboard.svg` at **100% / actual size**, tape it FLAT to something rigid, measure a square. *(9×6 inner corners, 14.14 mm square)*
-- [x] `python CalibrateCamera.py all` → capture ~20 views (fill the frame EDGES, vary DISTANCE, TILT ~30–45°) then solve. It reads `CAM_RES`/`SENSOR_MODE` from `LandOnAprilTag.py`, so the result matches flight by construction. *(27 of 30 views solved, at 2304×1296 == `CAM_RES`)*
+- [x] `python tools/CalibrateCamera.py board` → print `resources/calibration/chessboard.svg` at **100% / actual size**, tape it FLAT to something rigid, measure a square. *(9×6 inner corners, 14.14 mm square)*
+- [x] `python tools/CalibrateCamera.py all` → capture ~20 views (fill the frame EDGES, vary DISTANCE, TILT ~30–45°) then solve. It reads `CAM_RES`/`SENSOR_MODE` from `LandOnAprilTag.py`, so the result matches flight by construction. *(27 of 30 views solved, at 2304×1296 == `CAM_RES`)*
 - [x] Check the printed sanity block: RMS < 1.0 px, fx≈fy, cx/cy near frame centre, FOV plausible. *(RMS 0.56 px; fx 1718.1 / fy 1715.9 = 0.13% apart; cx 1143 vs 1152, cy 626 vs 648; HFOV ≈ 68° — matches a standard IMX708.)*
-- [x] `python CalibrateCamera.py verify` → straight edges must come out straight, especially at the frame edges.
+- [x] `python tools/CalibrateCamera.py verify` → straight edges must come out straight, especially at the frame edges.
 - [ ] If you change `CAM_RES`, recalibrate to match (intrinsics are in pixels).
 
   Result lives in `resources/calibration/{cameraMatrix,dist}.pkl`, with the full
@@ -290,7 +290,7 @@ left is all **behaviour under motion**, and none of it needs the gate cleared:
    - Range sweep (3 m, 4 m) **deliberately skipped** — the goal is ~2 m operation,
      so the ceiling does not matter yet. Cell size is ~11 px at 2.4 m and ~6.7 px
      at 4 m, so 4 m is the band that would actually strain it if that changes.
-3. **One outdoor run with the FC on USB** — `python3 WatchAprilTag.py --no-video`
+3. **One outdoor run with the FC on USB** — `python3 tools/WatchAprilTag.py --no-video`
    (no `--no-mavlink`). Fills in `tilt_dps` / `smear_px`, which have read
    `not measured` in every run so far, and confirms the smear arithmetic against
    real rates rather than dataflash estimates.

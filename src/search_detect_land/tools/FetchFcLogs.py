@@ -5,11 +5,11 @@ This is the OTHER half of the logging story. `FlightLog.py` records what the Pi
 did (commands we sent, what the camera saw). This script pulls what the FC
 recorded internally -- the vehicle's own account of the same flight.
 
-    python FetchFcLogs.py list                 # what logs are on the FC
-    python FetchFcLogs.py get last             # download the most recent
-    python FetchFcLogs.py get 42               # download log id 42
-    python FetchFcLogs.py get last --out ./x   # somewhere other than logs/fc/
-    python FetchFcLogs.py summarise <file.BIN> # -> readable .txt + .csv
+    python tools/FetchFcLogs.py list                 # what logs are on the FC
+    python tools/FetchFcLogs.py get last             # download the most recent
+    python tools/FetchFcLogs.py get 42               # download log id 42
+    python tools/FetchFcLogs.py get last --out ./x   # somewhere other than logs/fc/
+    python tools/FetchFcLogs.py summarise <file.BIN> # -> readable .txt + .csv
 
 Why `summarise` exists
 ----------------------
@@ -142,7 +142,7 @@ def cmd_list(mav):
         print(f"  {log_id:>4}  {_fmt_size(size):>10}  {eta_txt:>14}   "
               f"{_fmt_utc(t_utc)}")
     print(f"\n  newest is id {logs[-1][0]}  ->  "
-          f"python FetchFcLogs.py get last")
+          f"python tools/FetchFcLogs.py get last")
     print("  (large log? pulling the FC's SD card is much faster)")
     return 0
 
@@ -251,7 +251,7 @@ def cmd_get(mav, which, out_dir):
         out = Path(out_dir) / f"fc_{log_id:03d}_{stamp}.BIN"
         ok &= download_log(mav, log_id, size, out)
         if out.exists():
-            print(f"Next: python FetchFcLogs.py summarise {out}")
+            print(f"Next: python tools/FetchFcLogs.py summarise {out}")
     return 0 if ok else 1
 
 
@@ -402,7 +402,7 @@ def main():
     if args.cmd in ("summarise", "summarize"):
         return summarise(args.binfile, args.out)
 
-    default_out = Path(__file__).resolve().parents[2] / "logs" / "fc"
+    default_out = Path(__file__).resolve().parents[3] / "logs" / "fc"
     out_dir = Path(args.out) if args.out else default_out
 
     mav = connect()

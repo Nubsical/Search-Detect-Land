@@ -197,20 +197,21 @@ src/search_detect_land/   the package (installed by `uv sync`)
     pi.py               Pi Camera Module 3 (calibration, undistort, exposure)
     sim.py              Gazebo camera sensor, same interface (--sim)
   Platform.py           real quad vs simulator: camera + FC link
-  WatchAprilTag.py      passive. SENDS NOTHING — safe in any flight mode. Records
+  tools/                ground tools: bench checks, calibration, watching, FC logs
+    WatchAprilTag.py    passive. SENDS NOTHING — safe in any flight mode. Records
                         what the camera saw during a manual flight.
-  BenchDryRun.py        runs the real controller against the live camera and
+    BenchDryRun.py      runs the real controller against the live camera and
                         sends nothing to the FC. Live gain/sign tuning, props on.
-  BenchTiltProbe.py     powered, single-axis, gentle. Confirms translation signs
+    BenchTiltProbe.py   powered, single-axis, gentle. Confirms translation signs
                         that a dry run cannot.
-  CalibrateCamera.py    chessboard generation → capture → solve → verify.
+    CalibrateCamera.py  chessboard generation → capture → solve → verify.
+    FetchFcLogs.py      pulls and summarises the FC's own dataflash .BIN logs
   FlightComms.py        shared MAVLink: Pi→FC round-trip check, ground gate,
                         message intervals. The pre-flight self-test every
                         commanding script runs.
   FlightConfig.py       flight.toml loading, validation, and profiles.
   FlightLog.py          per-run .log + .csv
   FlightVideo.py        annotated video recording
-  FetchFcLogs.py        pulls and summarises the FC's own dataflash .BIN logs
   TESTING_CHECKLIST.md  what has been verified, how, and what is still assumed
   testing/              early prototypes, kept for reference
 resources/calibration/  intrinsics, capture set, calibration record
@@ -258,15 +259,15 @@ source .venv/bin/activate
 cd src/search_detect_land
 
 # Passive — safe in any flight mode, sends nothing to the FC.
-python3 WatchAprilTag.py
+python3 tools/WatchAprilTag.py
 
 # Bench tuning — real controller, live camera, nothing sent to the FC.
-python3 BenchDryRun.py          # needs a display; press c to save flight.toml
+python3 tools/BenchDryRun.py          # needs a display; press c to save flight.toml
 
 # Camera calibration
-python3 CalibrateCamera.py board    # print the chessboard at 100% scale
-python3 CalibrateCamera.py all      # capture ~20 views and solve
-python3 CalibrateCamera.py verify
+python3 tools/CalibrateCamera.py board    # print the chessboard at 100% scale
+python3 tools/CalibrateCamera.py all      # capture ~20 views and solve
+python3 tools/CalibrateCamera.py verify
 
 # Commands the vehicle. Read TESTING_CHECKLIST.md first.
 python3 missions/CenterOnAprilTag.py     # holds altitude, only centres

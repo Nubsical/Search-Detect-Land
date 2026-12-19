@@ -34,16 +34,16 @@ LENS_POSITION in LandOnAprilTag.py (AF_MODE = 0), which PiCamera.start() applies
 Usage
 -----
     # 0. print a target (SVG, exact mm -- print at 100% / "actual size", no fit-to-page)
-    python CalibrateCamera.py board
+    python tools/CalibrateCamera.py board
 
     # 1. capture + solve in one go (the normal path)
-    python CalibrateCamera.py all
+    python tools/CalibrateCamera.py all
 
     # just one stage:
-    python CalibrateCamera.py capture          # live preview, saves frames
-    python CalibrateCamera.py solve            # solves from the saved frames
-    python CalibrateCamera.py solve --from-dir /some/other/folder
-    python CalibrateCamera.py verify           # live raw-vs-undistorted A/B check
+    python tools/CalibrateCamera.py capture          # live preview, saves frames
+    python tools/CalibrateCamera.py solve            # solves from the saved frames
+    python tools/CalibrateCamera.py solve --from-dir /some/other/folder
+    python tools/CalibrateCamera.py verify           # live raw-vs-undistorted A/B check
 
 Keys during `capture`
 ---------------------
@@ -85,7 +85,7 @@ except Exception as _import_err:            # noqa: BLE001 - want the message, n
     print(f"[warn] could not import LandOnAprilTag ({_import_err}).")
     print(f"[warn] camera capture is unavailable; assuming CAM_RES={CAM_RES}.")
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 CALIB_DIR = PROJECT_ROOT / "resources" / "calibration"
 CAPTURE_DIR = CALIB_DIR / "captures"
 BACKUP_DIR = CALIB_DIR / "backup"
@@ -664,7 +664,7 @@ def save(K, D, rms, size, used, args):
     print(f"wrote {km}")
     print(f"wrote {dp}")
     print(f"wrote {CALIB_DIR / 'calibration_info.json'}")
-    print("\nnext: `python CalibrateCamera.py verify` for a live undistortion check, "
+    print("\nnext: `python tools/CalibrateCamera.py verify` for a live undistortion check, "
           "then BenchDryRun.py -- hold a tag a MEASURED distance from the lens and "
           "confirm the reported z matches the tape measure.")
 
