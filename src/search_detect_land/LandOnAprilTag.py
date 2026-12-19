@@ -9,7 +9,7 @@ While the flight controller is in GUIDED_NOGPS (channel-6 switch UP, exactly
 like SpinOnGuided.py), this script:
 
   1. detects a downward-facing AprilTag with the Pi camera (same pipeline as
-     AprilTagTesting_2.py -- calibration pickles, pupil_apriltags Detector),
+     testing/AprilTagTesting_2.py -- calibration pickles, pupil_apriltags Detector),
   2. drives the quad to sit directly ABOVE the tag while holding altitude
      (a PD controller tilts roll/pitch to zero out the tag's horizontal
      offset), and yaws the quad so its front lines up with the FRONT of the
@@ -49,29 +49,32 @@ import math
 import os
 import sys
 import time
-from pathlib import Path
-import pickle
 
 import cv2
 import numpy as np
 from pupil_apriltags import Detector
-from picamera2 import Picamera2
 from pymavlink import mavutil
 
 import FlightComms
 import FlightConfig
 import FlightLog
 import FlightVideo
+import Platform
 # Re-exported so CenterOnAprilTag / BenchTiltProbe keep reaching these through
 # `L.` -- this module is their shared config + helper surface.
 from FlightComms import (GroundGate, check_tx_path, read_param,
                          request_message_interval)
 
 # ======================================================================
-# CONNECTION
+# PLATFORM -- camera + link  (real quad vs simulator: see Platform.py)
 # ======================================================================
-CONNECTION_STRING = '/dev/ttyAMA0'
-BAUD_RATE = 115200
+# The values live in Platform.py, next to their sim equivalents. They are
+# copied here so flight.toml can override connection_string / baud_rate like
+# any other setting; --sim replaces all of them with Platform.py's sim values.
+PLATFORM = "real"
+CAMERA = Platform.PLATFORMS["real"]["CAMERA"]
+CONNECTION_STRING = Platform.PLATFORMS["real"]["CONNECTION_STRING"]
+BAUD_RATE = Platform.PLATFORMS["real"]["BAUD_RATE"]
 
 # ======================================================================
 # FLIGHT-MODE GATE  (see module docstring -- identical model to SpinOnGuided)
@@ -432,21 +435,6 @@ VIDEO_FPS = 10.0            # file timeline rate; the recorder pads/drops frames
                             # so playback stays real-time (see FlightVideo)
 
 
-# ----------------------------------------------------------------------
-# Calibration loading (numpy _core -> core shim, from AprilTagTesting_2)
-# ----------------------------------------------------------------------
-class NumpyCompatUnpickler(pickle.Unpickler):
-    def find_class(self, module, name):
-        if module.startswith("numpy._core"):
-            module = module.replace("numpy._core", "numpy.core", 1)
-        return super().find_class(module, name)
-
-
-def load_compat_pickle(path):
-    with open(path, "rb") as f:
-        return NumpyCompatUnpickler(f).load()
-
-
 def rotation_matrix_to_euler_angles(R):
     """Return (roll, pitch, yaw) in DEGREES from a 3x3 rotation matrix."""
     sy = math.sqrt(R[0, 0] ** 2 + R[1, 0] ** 2)
@@ -482,172 +470,15 @@ def clamp(v, lo, hi):
 
 
 # ----------------------------------------------------------------------
-# Camera / calibration / detector -- shared so LandOnAprilTag and the bench
-# tools (BenchDryRun, BenchTiltProbe) all set the camera up identically.
+# Detector -- shared so LandOnAprilTag and the bench tools all detect
+# identically. The camera itself (calibration, undistort, Picamera2 setup)
+# lives in PiCamera.py; the camera SETTINGS stay in this file, above.
 # ----------------------------------------------------------------------
-def load_calibration():
-    """Load the calibration pickles and return (matrix, dist, camera_params)."""
-    project_root = Path(__file__).resolve().parents[2]
-    calibration_path = project_root / "resources" / "calibration"
-    camera_matrix = load_compat_pickle(calibration_path / "cameraMatrix.pkl")
-    dist_coeffs = load_compat_pickle(calibration_path / "dist.pkl")
-    camera_params = [camera_matrix[0][0], camera_matrix[1][1],
-                     camera_matrix[0][2], camera_matrix[1][2]]
-    return camera_matrix, dist_coeffs, camera_params
-
-
-def open_camera(log=None):
-    """
-    Start the Pi Camera Module 3 (IMX708) in a full-FOV binned mode.
-
-    - raw = SENSOR_MODE selects the binned FULL-field-of-view readout (fast,
-      low-noise), and main = CAM_RES is what we actually process. Keeping raw a
-      native full-FOV mode is what keeps the lens calibration valid.
-    - format RGB888 gives a 3-channel array so cv2.cvtColor(..., BGR2GRAY) works.
-    - Camera Module 3 has phase-detect autofocus, and our subject distance
-      changes hugely from high altitude down to touchdown, so we run CONTINUOUS
-      autofocus by default (AF_MODE) rather than a fixed focus that would only be
-      sharp at one height.
-    - AeExposureMode=Short biases the auto-exposure toward short shutter times,
-      and MAX_EXPOSURE_US puts an actual ceiling on it -- both fight the motion
-      blur that stops a tag decoding while the quad moves. This module has an
-      IR-cut filter, so dim light hurts more than it did on the NoIR -- IR
-      illumination will NOT help any more; if it underexposes, raise
-      MAX_EXPOSURE_US (accepting blur) or fly it in better light.
-    - AeConstraintMode=Highlight + a NEGATIVE ExposureValue stop the white tag
-      from clipping. Left to itself AE meters the ground to mid-grey and the
-      paper saturates, which erases the black border and with it the quad. The
-      frames will look too dark to a human; that is the point.
-
-    Returns the camera. See the MAX_EXPOSURE_US / MANUAL_EXPOSURE_US / AF_MODE
-    and AE_CONSTRAINT_MODE / EXPOSURE_VALUE blocks above for the blur and
-    clipping knobs; WatchAprilTag.py exposes them as flags and prints the
-    exposure, gain and clipped-pixel fraction the camera ACTUALLY produced,
-    which is how you check a setting took effect.
-    """
-    picam2 = Picamera2()
-    config = picam2.create_preview_configuration(
-        main={"size": CAM_RES, "format": "RGB888"},
-        raw={"size": SENSOR_MODE},   # full-FOV binned readout; keep it native
-    )
-    picam2.configure(config)
-    picam2.start()
-    # Integer enum values (avoids importing libcamera):
-    #   AfMode: 0=Manual 1=Auto 2=Continuous  | AfSpeed: 0=Normal 1=Fast
-    #   AeExposureMode: 0=Normal 1=Short 2=Long
-    #   AeConstraintMode: 0=Normal 1=Highlight 2=Shadows 3=Custom
-    controls = {
-        "AfMode": AF_MODE,     # continuous by default (tracks changing altitude)
-        "AfSpeed": 1,          # fast
-        "AeEnable": True,
-        "AeExposureMode": 1,   # prefer short exposures -> less motion blur
-        # Keep the white tag off the top of the scale -- see AE_CONSTRAINT_MODE.
-        "AeConstraintMode": AE_CONSTRAINT_MODE,
-        "ExposureValue": float(EXPOSURE_VALUE),
-    }
-    if AF_MODE == 0:
-        controls["LensPosition"] = LENS_POSITION
-    if MANUAL_EXPOSURE_US > 0:
-        # Hard cap: AE off, shutter and gain pinned. No adaptation to light.
-        # AeConstraintMode/ExposureValue only steer AE, so drop them rather than
-        # leave dead controls set -- with AE off, MANUAL_GAIN is the clipping
-        # knob (lower it if the tag blows out).
-        controls["AeEnable"] = False
-        controls.pop("AeConstraintMode", None)
-        controls.pop("ExposureValue", None)
-        controls["ExposureTime"] = int(MANUAL_EXPOSURE_US)
-        controls["AnalogueGain"] = MANUAL_GAIN
-    elif MAX_EXPOSURE_US > 0:
-        # Soft cap: AE stays on but cannot expose longer than a frame lasts, so
-        # capping the frame duration caps the shutter. The sensor clamps this to
-        # its own minimum frame time, hence "cap, not guarantee".
-        controls["FrameDurationLimits"] = (100, int(MAX_EXPOSURE_US))
-    picam2.set_controls(controls)
-    check_shutter_cap(picam2, log)
-    return picam2
-
-
-def check_shutter_cap(picam2, log=None):
-    """Say out loud whether MAX_EXPOSURE_US is a real cap or a no-op.
-
-    This is the trap the MAX_EXPOSURE_US comment warns about, and it is silent:
-    FrameDurationLimits cannot go below the sensor mode's own minimum frame
-    time, so asking for 8 ms in a mode that reads out in ~18 ms is accepted,
-    clamped, and changes NOTHING -- while the constant sitting in the file says
-    the shutter is capped at 8 ms. Every frame is then exposed up to ~18 ms and
-    smears whenever the quad moves.
-
-    picam2.camera_controls carries the ACHIEVABLE (min, max) for each control in
-    the configured mode, so we can just look instead of guessing. Reports and
-    returns True when the cap is real, False when it was silently clamped.
-
-    Never raises: a camera stack that does not publish the limits is a reason to
-    stay quiet, not a reason to stop a flight.
-    """
-    def say(msg, *a):
-        (log.event if log is not None else print)(msg % a if a else msg)
-
-    if MANUAL_EXPOSURE_US > 0:
-        say("Shutter PINNED at %d us (AE off) -- always takes effect.",
-            MANUAL_EXPOSURE_US)
-        return True
-    if MAX_EXPOSURE_US <= 0:
-        return True
-    try:
-        lo, _hi = picam2.camera_controls["FrameDurationLimits"][:2]
-    except Exception:
-        return True         # limits not published -- nothing to check against
-    if lo is None:
-        return True
-    if MAX_EXPOSURE_US >= lo:
-        say("Shutter cap %d us is within this mode's %d us minimum frame time "
-            "-- the cap is REAL.", MAX_EXPOSURE_US, lo)
-        return True
-    say("!! MAX_EXPOSURE_US=%d us is BELOW this mode's minimum frame time of "
-        "%d us, so it was clamped and is doing NOTHING. Auto-exposure can "
-        "still run out to %.1f ms and the tag will smear whenever the quad "
-        "moves. Pin the shutter instead: MANUAL_EXPOSURE_US (or "
-        "--manual-exposure-us) ALWAYS takes effect.",
-        MAX_EXPOSURE_US, lo, lo / 1000.0)
-    return False
-
-
 def build_detector():
     """The tag36h11 detector, configured identically everywhere."""
     return Detector(families="tag36h11", nthreads=NTHREADS,
                     quad_decimate=QUAD_DECIMATE, quad_sigma=QUAD_SIGMA,
                     refine_edges=1, decode_sharpening=0.25)
-
-
-def build_undistort_maps(camera_matrix, dist_coeffs):
-    """
-    Precompute fixed-point remap tables ONCE for CAM_RES.
-
-    cv2.undistort() rebuilds these maps on every single call, which is wasteful
-    at these resolutions. We build them once here and reuse them with cv2.remap
-    in grab_gray -- much cheaper per frame, which is what lets the Pi 5 run the
-    detector at full resolution.
-    """
-    size = CAM_RES  # (w, h)
-    map1, map2 = cv2.initUndistortRectifyMap(
-        camera_matrix, dist_coeffs, None, camera_matrix, size, cv2.CV_16SC2)
-    return map1, map2
-
-
-def grab_gray(picam2, map1, map2, want_color=True):
-    """
-    Capture one frame, undistort via the precomputed maps, return (bgr, gray).
-
-    Gray is always undistorted (the detector needs it). The color frame is only
-    remapped when want_color is True (i.e. there is an overlay to draw, for a
-    preview window OR a recording); runs with neither skip that work. When
-    want_color is False the first return value is None.
-    """
-    frame = picam2.capture_array()
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    gray = cv2.remap(gray, map1, map2, cv2.INTER_LINEAR)
-    color = cv2.remap(frame, map1, map2, cv2.INTER_LINEAR) if want_color else None
-    return color, gray
 
 
 def display_available(log=None):
@@ -862,7 +693,7 @@ def main(args=None):
     log = FlightLog.open_log("LandOnAprilTag")
 
     # Apply flight.toml (if there is one) BEFORE anything reads these globals:
-    # open_camera/build_detector read them when called, and log.config below
+    # PiCamera.start()/build_detector read them when called, and log.config below
     # has to record what actually flew, not what the file's defaults were.
     try:
         FlightConfig.load_from_args(args, log, sys.modules[__name__])
@@ -879,6 +710,7 @@ def main(args=None):
     # Record the tuning this flight actually used, so a log is self-describing
     # and two flights can be compared without guessing what changed.
     log.config(
+        PLATFORM=PLATFORM, CAMERA=CAMERA, CONNECTION_STRING=CONNECTION_STRING,
         TYPE_MASK=TYPE_MASK, SEND_HZ=SEND_HZ,
         HOVER_THRUST=HOVER_THRUST, DESCEND_THRUST=DESCEND_THRUST,
         KP_TILT=KP_TILT, KD_TILT=KD_TILT, MAX_TILT_DEG=MAX_TILT_DEG,
@@ -897,11 +729,7 @@ def main(args=None):
     )
 
     # ---- MAVLink ----
-    log.event(f"Connecting to {CONNECTION_STRING} @ {BAUD_RATE} ...")
-    mav = mavutil.mavlink_connection(CONNECTION_STRING, baud=BAUD_RATE)
-    mav.wait_heartbeat()
-    log.event(f"Heartbeat: system {mav.target_system}, "
-              f"component {mav.target_component}")
+    mav = FlightComms.connect(sys.modules[__name__], log)
 
     # Prove the Pi -> FC direction BEFORE the camera spins up. A landing script
     # that cannot command the FC is worse than one that refuses to start: it
@@ -932,10 +760,9 @@ def main(args=None):
     gate = GroundGate(log)
     gate.request(mav)
 
-    # ---- Camera / calibration / detector (shared helpers) ----
-    camera_matrix, dist_coeffs, camera_params = load_calibration()
-    map1, map2 = build_undistort_maps(camera_matrix, dist_coeffs)
-    picam2 = open_camera(log)
+    # ---- Camera (PiCamera.py or SimCamera.py, per Platform.py) + detector ----
+    camera = Platform.open_camera(sys.modules[__name__], log).start()
+    camera_params = camera.camera_params
     detector = build_detector()
 
     # ---- State (same latch semantics as SpinOnGuided) ----
@@ -1009,7 +836,8 @@ def main(args=None):
                               f"STABILIZE, then back, to trigger.")
 
             # ---- Vision: grab a frame and look for the tag ----
-            frame, gray = grab_gray(picam2, map1, map2, want_color=draw)
+            shot = camera.read(want_color=draw)
+            frame, gray = shot.color, shot.gray
             results = detector.detect(gray, estimate_tag_pose=True,
                                       camera_params=camera_params, tag_size=TAG_SIZE)
 
@@ -1194,7 +1022,7 @@ def main(args=None):
         log.exception("in main loop")
         raise
     finally:
-        picam2.stop()
+        camera.stop()
         if video is not None:
             video.close()       # release the encoder or the file is unplayable
         if show_window:

@@ -47,6 +47,8 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import LandOnAprilTag as L
+import Platform
+import FlightComms
 import FlightConfig
 import FlightLog
 
@@ -110,11 +112,7 @@ def main(args=None):
                INVERT_ROLL=L.INVERT_ROLL, INVERT_PITCH=L.INVERT_PITCH,
                SWAP_XY=L.SWAP_XY, INVERT_YAW=L.INVERT_YAW)
 
-    log.event(f"Connecting to {L.CONNECTION_STRING} @ {L.BAUD_RATE} ...")
-    mav = mavutil.mavlink_connection(L.CONNECTION_STRING, baud=L.BAUD_RATE)
-    mav.wait_heartbeat()
-    log.event(f"Heartbeat: system {mav.target_system}, "
-              f"component {mav.target_component}")
+    mav = FlightComms.connect(L, log)
 
     # A sign probe whose commands never arrive tells you nothing -- and it
     # tells you nothing while LOOKING like a confirmed result, which is exactly
@@ -133,9 +131,8 @@ def main(args=None):
     log.event("Waiting to see a non-GUIDED_NOGPS mode once before it can "
               "act...")
 
-    camera_matrix, dist_coeffs, camera_params = L.load_calibration()
-    map1, map2 = L.build_undistort_maps(camera_matrix, dist_coeffs)
-    picam2 = L.open_camera()
+    camera = Platform.open_camera(L, log).start()
+    camera_params = camera.camera_params
     detector = L.build_detector()
 
     # send_attitude needs an ABSOLUTE heading target, so we track ATTITUDE.yaw.
@@ -195,7 +192,8 @@ def main(args=None):
                     log.event(f">>> In {L.TARGET_MODE} but NOT armed (booted "
                               f"switch-up). Flip DOWN then UP.")
 
-            frame, gray = L.grab_gray(picam2, map1, map2, want_color=True)
+            shot = camera.read(want_color=True)
+            frame, gray = shot.color, shot.gray
             results = detector.detect(gray, estimate_tag_pose=True,
                                       camera_params=camera_params, tag_size=L.TAG_SIZE)
             tag = None
@@ -322,7 +320,7 @@ def main(args=None):
         log.exception("in main loop")
         raise
     finally:
-        picam2.stop()
+        camera.stop()
         cv2.destroyAllWindows()
         # Dump the flags BEFORE closing, so the run's conclusion is in the file
         # and not just on a console that scrolls away.

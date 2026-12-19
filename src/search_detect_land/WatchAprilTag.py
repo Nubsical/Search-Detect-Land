@@ -105,6 +105,8 @@ import cv2
 # open the camera or MAVLink -- that lives under LandOnAprilTag's __main__ guard.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import LandOnAprilTag as L
+import Platform
+import FlightComms
 import FlightConfig
 import FlightLog
 import FlightVideo
@@ -261,21 +263,16 @@ def connect_fc(args, log):
     if args.no_mavlink:
         log.event("--no-mavlink: camera only, not connecting to the FC.")
         return None
-    log.event("Connecting to %s @ %d (telemetry only) ...",
-              L.CONNECTION_STRING, L.BAUD_RATE)
     try:
-        mav = mavutil.mavlink_connection(L.CONNECTION_STRING, baud=L.BAUD_RATE)
+        mav = FlightComms.connect(L, log, timeout=args.fc_timeout,
+                                  purpose="telemetry only")
     except Exception as exc:
         log.event("!! Cannot open %s (%s) -- carrying on camera-only.",
                   L.CONNECTION_STRING, exc)
         return None
-    if mav.wait_heartbeat(timeout=args.fc_timeout) is None:
+    if mav is None:
         log.event("!! No heartbeat in %.0fs -- carrying on camera-only "
                   "(mode/altitude columns will be blank).", args.fc_timeout)
-        try:
-            mav.close()
-        except Exception:
-            pass
         return None
     log.event("Heartbeat: system %d, component %d",
               mav.target_system, mav.target_component)
@@ -317,6 +314,8 @@ def read_meta(picam2, log_once):
     usual reason a tag that "should" be visible does not decode. ExposureTime
     tells you the other half (long exposure -> motion blur while moving).
     """
+    if picam2 is None:              # sim camera: no metadata to read
+        return {}
     try:
         return picam2.capture_metadata() or {}
     except Exception as exc:
@@ -381,7 +380,7 @@ def diagnose_exposure(log, diag, picam2):
     # Coming in under the cap does NOT mean the cap worked -- in bright light AE
     # picks a short exposure by itself, and a completely inoperative cap looks
     # identical from the exposure alone. So ask the camera whether the cap is
-    # even enforceable in this mode (the same check open_camera does) and report
+    # even enforceable in this mode (the same check PiCamera.check_shutter_cap does) and report
     # that, rather than inferring it from a number that cannot tell them apart.
     if exp_med and L.MANUAL_EXPOSURE_US <= 0 and L.MAX_EXPOSURE_US > 0:
         try:
@@ -518,7 +517,7 @@ def main(args=None):
 
     show_window, video = L.open_view(args, log)
     # Without a window and without a recording there is nothing to draw for, so
-    # skip the colour remap in grab_gray entirely (it is not free at CAM_RES).
+    # skip the colour remap in PiCamera.read entirely (it is not free at CAM_RES).
     draw = show_window or (video is not None)
 
     mav = connect_fc(args, log)
@@ -526,10 +525,11 @@ def main(args=None):
     if gate is not None:
         gate.request(mav)
 
-    camera_matrix, dist_coeffs, camera_params = L.load_calibration()
+    camera = Platform.open_camera(L, log).start()
+    camera_params = camera.camera_params
     fx_px = camera_params[0]      # focal length in px; sets the smear scale
-    map1, map2 = L.build_undistort_maps(camera_matrix, dist_coeffs)
-    picam2 = L.open_camera(log)
+    picam2 = camera.picam2        # raw camera: exposure metadata + mode limits
+                                  # only. None in the sim -- nothing to read.
     detector = L.build_detector()
     log.event("Watching for tag36h11 (%s). Ctrl-C to stop and write the "
               "summary.",
@@ -583,7 +583,8 @@ def main(args=None):
                             math.hypot(msg.rollspeed, msg.pitchspeed))
                 mode = mav.flightmode
 
-            frame, gray = L.grab_gray(picam2, map1, map2, want_color=draw)
+            shot = camera.read(want_color=draw)
+            frame, gray = shot.color, shot.gray
 
             # How much of the frame is pinned at white. This is the number that
             # tells you the exposure is wrong in the way that kills detection:
@@ -802,7 +803,7 @@ def main(args=None):
             diagnose_exposure(log, diag, picam2)
         except Exception as exc:
             log.event("(exposure diagnosis skipped: %s)", exc)
-        picam2.stop()
+        camera.stop()
         if video is not None:
             video.close()       # release the encoder or the file is unplayable
         if show_window:

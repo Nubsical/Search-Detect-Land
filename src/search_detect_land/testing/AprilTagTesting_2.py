@@ -49,7 +49,7 @@ armed = False
 
 
 
-project_root = Path(__file__).resolve().parents[2]
+project_root = Path(__file__).resolve().parents[3]
 calibration_path = project_root / "resources" / "calibration"
 
 camera_matrix = load_compat_pickle(calibration_path / "cameraMatrix.pkl")

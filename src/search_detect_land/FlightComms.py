@@ -14,6 +14,7 @@ LandOnAprilTag (which imports the whole vision pipeline at module level).
 
 What lives here
 ---------------
+  connect                   open the link (real UART or SITL) + wait for heartbeat
   request_message_interval  ask the FC to stream a message at a given rate
   read_param                read one parameter -- and prove Pi -> FC works
   check_tx_path             startup self-test; refuses to fly a dead link
@@ -23,6 +24,37 @@ What lives here
 import time
 
 from pymavlink import mavutil
+
+
+# ======================================================================
+# THE LINK
+# ======================================================================
+
+def connect(cfg, log=None, timeout=None, purpose=None):
+    """Open cfg.CONNECTION_STRING @ cfg.BAUD_RATE and wait for a heartbeat.
+
+    `cfg` is normally the LandOnAprilTag module, so the link follows whatever
+    the platform says: /dev/ttyAMA0 on the quad, SITL's TCP port under --sim
+    (see Platform.py). Returns the connection.
+
+    timeout=None waits forever (the flight scripts: nothing to do without a
+    FC). With a timeout, returns None if no heartbeat arrives, and closes the
+    half-open link. Opening the port itself can still raise -- a missing
+    /dev/ttyAMA0, or nothing listening on a tcp: address.
+    """
+    say = log.event if log is not None else print
+    cs, baud = cfg.CONNECTION_STRING, cfg.BAUD_RATE
+    say(f"Connecting to {cs} @ {baud}{f' ({purpose})' if purpose else ''} ...")
+    mav = mavutil.mavlink_connection(cs, baud=baud)
+    if mav.wait_heartbeat(timeout=timeout) is None:
+        try:
+            mav.close()
+        except Exception:
+            pass
+        return None
+    say(f"Heartbeat: system {mav.target_system}, "
+        f"component {mav.target_component}")
+    return mav
 
 
 # ======================================================================

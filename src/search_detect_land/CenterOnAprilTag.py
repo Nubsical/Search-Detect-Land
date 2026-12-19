@@ -84,6 +84,8 @@ import cv2
 # under LandOnAprilTag's __main__ guard).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import LandOnAprilTag as L
+import Platform
+import FlightComms
 import FlightConfig
 import FlightLog
 import FlightVideo
@@ -139,11 +141,7 @@ def main(args=None):
                SHOW_WINDOW=show_window, RECORD_VIDEO=(video is not None))
 
     # ---- MAVLink ----
-    log.event(f"Connecting to {L.CONNECTION_STRING} @ {L.BAUD_RATE} ...")
-    mav = mavutil.mavlink_connection(L.CONNECTION_STRING, baud=L.BAUD_RATE)
-    mav.wait_heartbeat()
-    log.event(f"Heartbeat: system {mav.target_system}, "
-              f"component {mav.target_component}")
+    mav = FlightComms.connect(L, log)
 
     # Same startup self-test as SpinOnGuided: a parameter round-trip is the
     # only proof the Pi -> FC direction works. Receiving telemetry is not.
@@ -165,9 +163,8 @@ def main(args=None):
               "trigger...")
 
     # ---- Camera / calibration / detector (shared helpers) ----
-    camera_matrix, dist_coeffs, camera_params = L.load_calibration()
-    map1, map2 = L.build_undistort_maps(camera_matrix, dist_coeffs)
-    picam2 = L.open_camera(log)
+    camera = Platform.open_camera(L, log).start()
+    camera_params = camera.camera_params
     detector = L.build_detector()
 
     # ---- State (same latch semantics as SpinOnGuided / LandOnAprilTag) ----
@@ -241,7 +238,8 @@ def main(args=None):
                               f"STABILIZE, then back, to trigger.")
 
             # ---- Vision: grab a frame and look for the tag ----
-            frame, gray = L.grab_gray(picam2, map1, map2, want_color=draw)
+            shot = camera.read(want_color=draw)
+            frame, gray = shot.color, shot.gray
             results = detector.detect(gray, estimate_tag_pose=True,
                                       camera_params=camera_params, tag_size=L.TAG_SIZE)
 
@@ -409,7 +407,7 @@ def main(args=None):
         log.exception("in main loop")
         raise
     finally:
-        picam2.stop()
+        camera.stop()
         if video is not None:
             video.close()       # release the encoder or the file is unplayable
         if show_window:

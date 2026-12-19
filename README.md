@@ -186,7 +186,7 @@ raising the frame rate alone would only have reached 19°.
 ### Repo structure
 
 ```
-src/Search-Detect-Land/
+src/search_detect_land/
   LandOnAprilTag.py     the full pipeline: detect → pose → de-rotate → command →
                         descend → hand off to LAND. Also the canonical home of
                         every tuning constant and the reasoning behind it.

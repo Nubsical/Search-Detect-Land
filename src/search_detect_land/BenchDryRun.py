@@ -49,6 +49,7 @@ import cv2
 # camera or MAVLink -- that all lives under LandOnAprilTag's __main__ guard.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import LandOnAprilTag as L
+import Platform
 import FlightConfig
 
 
@@ -95,9 +96,8 @@ def main(args=None):
         print(f"!! Bad config:\n{exc}")
         return
 
-    camera_matrix, dist_coeffs, camera_params = L.load_calibration()
-    map1, map2 = L.build_undistort_maps(camera_matrix, dist_coeffs)
-    picam2 = L.open_camera()
+    camera = Platform.open_camera(L).start()
+    camera_params = camera.camera_params
     detector = L.build_detector()
     print("DRY-RUN -- NO COMMANDS ARE SENT TO THE FC. Press 'q' to quit.")
     print_config()
@@ -107,7 +107,8 @@ def main(args=None):
 
     try:
         while True:
-            frame, gray = L.grab_gray(picam2, map1, map2, want_color=True)
+            shot = camera.read(want_color=True)
+            frame, gray = shot.color, shot.gray
             results = detector.detect(gray, estimate_tag_pose=True,
                                       camera_params=camera_params, tag_size=L.TAG_SIZE)
 
@@ -203,7 +204,7 @@ def main(args=None):
                 save_config(args)
 
     finally:
-        picam2.stop()
+        camera.stop()
         cv2.destroyAllWindows()
         print_config()
 

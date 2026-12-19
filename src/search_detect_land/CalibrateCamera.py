@@ -2,7 +2,7 @@
 Camera calibration for the AprilTag pipeline  --  makes cameraMatrix.pkl / dist.pkl.
 
 This is checklist item #1: everything downstream (LandOnAprilTag, CenterOnAprilTag,
-BenchDryRun, BenchTiltProbe, AprilTagTesting*) calls `L.load_calibration()`, which
+BenchDryRun, BenchTiltProbe, WatchAprilTag) loads it through `PiCamera.load_calibration()`, which
 reads two pickles out of `resources/calibration/`:
 
     cameraMatrix.pkl   3x3 float64 K = [[fx,0,cx],[0,fy,cy],[0,0,1]]
@@ -17,7 +17,7 @@ LAND. Get this right first.
   !!  Calibrate at EXACTLY the resolution the detector runs at.  !!
   Intrinsics are in PIXELS, so they are only valid for the resolution they were
   measured at. This script reads CAM_RES / SENSOR_MODE straight from
-  LandOnAprilTag.py and opens the camera with its own `open_camera()`, so the
+  LandOnAprilTag.py and opens the camera with the flight `PiCamera.start()`, so the
   calibration always matches the flight config. Change CAM_RES -> rerun this.
 
 Autofocus caveat (Camera Module 3)
@@ -29,7 +29,7 @@ way, over a RANGE of board distances -- you get intrinsics averaged across the
 focus travel, which is what the flight actually experiences. That is the default
 here. If you instead decide to LOCK focus in flight, calibrate with the same lock:
 `--lens-position 0.0` (dioptres, 0 = infinity) and set AfMode 0 + the same
-LensPosition in LandOnAprilTag.open_camera().
+LENS_POSITION in LandOnAprilTag.py (AF_MODE = 0), which PiCamera.start() applies.
 
 Usage
 -----
@@ -78,6 +78,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import LandOnAprilTag as L
+    import PiCamera as PC
     CAM_RES = L.CAM_RES
 except Exception as _import_err:            # noqa: BLE001 - want the message, not the type
     L = None
@@ -301,10 +302,10 @@ def open_source(args):
     """
     Return (grab_fn, close_fn) for the frame source.
 
-    The Pi path deliberately reuses LandOnAprilTag.open_camera() so resolution,
-    sensor mode and AE settings are identical to flight. We grab the RAW array --
-    NOT L.grab_gray(), which undistorts with the calibration we are trying to
-    create.
+    The Pi path deliberately reuses PiCamera.start() (with LandOnAprilTag's
+    settings) so resolution, sensor mode and AE settings are identical to
+    flight. We grab the RAW array -- PiCamera.read_raw(), NOT PiCamera.read(),
+    which undistorts with the calibration we are trying to create.
     """
     if args.usb is not None:
         print(f"[warn] --usb {args.usb}: calibrating a DIFFERENT camera than the "
@@ -325,22 +326,18 @@ def open_source(args):
         sys.exit("LandOnAprilTag import failed -- cannot open the Pi camera. "
                  "Run this on the Pi, or use `solve --from-dir`.")
 
-    picam2 = L.open_camera()
+    camera = PC.PiCamera(L).start()
     if args.lens_position is not None:
         # AfMode 0 = Manual; LensPosition is in dioptres (1/metres), 0 = infinity.
-        picam2.set_controls({"AfMode": 0, "LensPosition": args.lens_position})
+        camera.picam2.set_controls({"AfMode": 0, "LensPosition": args.lens_position})
         print(f"focus LOCKED at LensPosition={args.lens_position} dioptres "
-              f"-- LandOnAprilTag.open_camera() must lock to the same value.")
+              f"-- PiCamera.start() must lock to the same value (AF_MODE=0, LENS_POSITION).")
     else:
         print("focus: CONTINUOUS autofocus (same as flight). Capture the board at "
               "several distances so the intrinsics average over the focus travel.")
     time.sleep(1.0)   # let AE/AWB settle before the first frame
 
-    def close():
-        picam2.stop()
-        picam2.close()
-
-    return picam2.capture_array, close
+    return camera.read_raw, camera.close
 
 
 def capture(args):
@@ -684,10 +681,10 @@ def verify(args):
     """
     if L is None:
         sys.exit("verify needs the Pi camera (LandOnAprilTag import failed).")
-    K, D, params = L.load_calibration()
+    K, D, params = PC.load_calibration()
     print(f"loaded fx={params[0]:.2f} fy={params[1]:.2f} cx={params[2]:.2f} "
           f"cy={params[3]:.2f}")
-    map1, map2 = L.build_undistort_maps(K, D)
+    map1, map2 = PC.build_undistort_maps(K, D, CAM_RES)
 
     grab, close = open_source(args)
     try:

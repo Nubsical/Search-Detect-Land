@@ -1,0 +1,20 @@
+# flight.toml -- overrides for the Search-Detect-Land tunables.
+# Every value below equals the default in src/search_detect_land/LandOnAprilTag.py,
+# so this file changes nothing until you edit a value. Delete it to go back to defaults.
+
+[aircraft]
+invert_roll  = true
+invert_pitch = true
+swap_xy      = false
+invert_yaw   = false
+tag_size     = 0.125
+
+[tuning]
+kp_tilt      = 4.0
+kd_tilt      = 4.0
+max_tilt_deg = 8.0
+kp_yaw       = 1.2
+max_yaw_rate_degs = 25.0
+centre_tol_m = 0.08
+yaw_tol_deg  = 8.0
+derotate     = true
