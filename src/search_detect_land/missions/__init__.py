@@ -1,5 +1,4 @@
-"""Flight missions: the scripts that command the quad in GUIDED_NOGPS (ch6 switch UP).
+"""New missions: your vision + control code. Start from template.py.
 
-Run one directly, e.g. `python missions/LandOnAprilTag.py --sim`
-(or `python -m search_detect_land.missions.LandOnAprilTag --sim` from anywhere).
+The originals are in old_missions/ (still runnable, for comparison).
 """

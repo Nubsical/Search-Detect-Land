@@ -1,62 +1,19 @@
-"""
-Camera calibration for the AprilTag pipeline  --  makes cameraMatrix.pkl / dist.pkl.
+"""Camera calibration: writes resources/calibration/cameraMatrix.pkl and dist.pkl.
 
-This is checklist item #1: everything downstream (LandOnAprilTag, CenterOnAprilTag,
-BenchDryRun, BenchTiltProbe, WatchAprilTag) loads it through `PiCamera.load_calibration()`, which
-reads two pickles out of `resources/calibration/`:
+The intrinsics (fx, fy, cx, cy) turn a tag in the image into metres, so a bad
+calibration quietly biases every pose. Calibrate at exactly settings.CAM_RES
+(read automatically) and redo it whenever CAM_RES or the camera changes.
+How to move the board and the autofocus caveat: docs/tools.md.
 
-    cameraMatrix.pkl   3x3 float64 K = [[fx,0,cx],[0,fy,cy],[0,0,1]]
-    dist.pkl           lens distortion coefficients (k1 k2 p1 p2 k3 ...)
+    python tools/CalibrateCamera.py board      # printable SVG target (print at 100%)
+    python tools/CalibrateCamera.py all        # capture + solve
+    python tools/CalibrateCamera.py capture    # just capture frames
+    python tools/CalibrateCamera.py solve [--from-dir DIR]
+    python tools/CalibrateCamera.py verify     # live raw vs undistorted check
 
-fx/fy/cx/cy become the `camera_params` handed to pupil_apriltags, so THEY are what
-turn a tag in the image into metres of x/y/z. A bad calibration doesn't stop
-detection -- it quietly biases the pose, which biases both the centering PD loop and
-the altitude gates (COMMIT_ALT_M / MIN_TRACK_ALT_M) that decide when to hand off to
-LAND. Get this right first.
-
-  !!  Calibrate at EXACTLY the resolution the detector runs at.  !!
-  Intrinsics are in PIXELS, so they are only valid for the resolution they were
-  measured at. This script reads CAM_RES / SENSOR_MODE straight from
-  LandOnAprilTag.py and opens the camera with the flight `PiCamera.start()`, so the
-  calibration always matches the flight config. Change CAM_RES -> rerun this.
-
-Autofocus caveat (Camera Module 3)
-----------------------------------
-The IMX708 focus motor moves the lens, and moving the lens changes the focal
-length slightly. LandOnAprilTag flies with CONTINUOUS autofocus (subject distance
-goes from altitude to touchdown), so the honest thing is to calibrate the same
-way, over a RANGE of board distances -- you get intrinsics averaged across the
-focus travel, which is what the flight actually experiences. That is the default
-here. If you instead decide to LOCK focus in flight, calibrate with the same lock:
-`--lens-position 0.0` (dioptres, 0 = infinity) and set AfMode 0 + the same
-LENS_POSITION in LandOnAprilTag.py (AF_MODE = 0), which PiCamera.start() applies.
-
-Usage
------
-    # 0. print a target (SVG, exact mm -- print at 100% / "actual size", no fit-to-page)
-    python tools/CalibrateCamera.py board
-
-    # 1. capture + solve in one go (the normal path)
-    python tools/CalibrateCamera.py all
-
-    # just one stage:
-    python tools/CalibrateCamera.py capture          # live preview, saves frames
-    python tools/CalibrateCamera.py solve            # solves from the saved frames
-    python tools/CalibrateCamera.py solve --from-dir /some/other/folder
-    python tools/CalibrateCamera.py verify           # live raw-vs-undistorted A/B check
-
-Keys during `capture`
----------------------
+Keys during capture:
   SPACE  grab this frame          a  toggle auto-capture (on by default)
   u      undo the last grab       d  done -> solve       q  abort (no solve)
-
-How to move the board (this is what makes or breaks the result)
----------------------------------------------------------------
-Tape the printed board to something FLAT and rigid, then fill every corner of the
-frame with it, at several distances, and TILT it (~30-45 deg) in different
-directions. Tilt is what separates focal length from distance -- a stack of
-head-on shots gives a confident, wrong answer. The overlay shows a 3x3 coverage
-grid and a near/mid/far counter; keep going until nothing reads 0.
 """
 
 import argparse
@@ -71,18 +28,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-# Import the flight code so the camera is opened with the IDENTICAL resolution and
-# sensor mode it will fly with (single source of truth -- see BenchDryRun). On a
-# non-Pi machine this import fails on picamera2/pymavlink, which is fine as long as
-# you are only running `board` or `solve --from-dir`.
+# Off the Pi this can fail; `board` and `solve --from-dir` still work.
 try:
-    from search_detect_land.missions import LandOnAprilTag as L
+    from search_detect_land import settings as L
     from search_detect_land.camera import pi as PC
     CAM_RES = L.CAM_RES
 except Exception as _import_err:            # noqa: BLE001 - want the message, not the type
     L = None
-    CAM_RES = (2304, 1296)                  # must match LandOnAprilTag.CAM_RES
-    print(f"[warn] could not import LandOnAprilTag ({_import_err}).")
+    CAM_RES = (2304, 1296)                  # must match settings.CAM_RES
+    print(f"[warn] could not import the camera settings ({_import_err}).")
     print(f"[warn] camera capture is unavailable; assuming CAM_RES={CAM_RES}.")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -90,45 +44,26 @@ CALIB_DIR = PROJECT_ROOT / "resources" / "calibration"
 CAPTURE_DIR = CALIB_DIR / "captures"
 BACKUP_DIR = CALIB_DIR / "backup"
 
-# --- Board defaults -------------------------------------------------------
-# "9x6" counts INNER CORNERS (where 4 squares meet), not squares -- a 9x6 board is
-# 10x7 printed squares. An asymmetric board (cols != rows) is required: it removes
-# the 180-degree ambiguity in the corner ordering.
+# Board: counted in INNER corners (9x6 = 10x7 squares). Must be asymmetric.
 BOARD_COLS, BOARD_ROWS = 9, 6
-SQUARE_MM = 20.0            # 9x6 @ 20 mm = 240x180 mm page -> fits A4/Letter LANDSCAPE.
-                            # Print bigger (A3, --square-mm 30) if you can: a larger
-                            # board is easier to hold flat and to fill the frame with.
-# NOTE: square size sets the world scale, so it affects the (discarded) per-image
-# board poses -- NOT fx/fy/cx/cy or the distortion coefficients, which are what we
-# save. So a printer that scales the page slightly does not corrupt your intrinsics.
+SQUARE_MM = 20.0            # fits A4/Letter landscape; doesn't affect the intrinsics
 
-# --- Capture defaults -----------------------------------------------------
-TARGET_SHOTS = 20           # 20 good, varied views is plenty; below ~12 gets shaky
-DETECT_WIDTH = 960          # find corners for the LIVE overlay at this width (speed);
-                            # the solve always re-detects on the full-res saved file
+# Capture.
+TARGET_SHOTS = 20           # below ~12 gets shaky
+DETECT_WIDTH = 960          # live overlay detection width (solve uses full res)
 PREVIEW_WIDTH = 1280        # window size cap
 MIN_GAP_S = 0.8             # seconds between auto-captures
 MOVE_FRAC = 0.06            # board must move this fraction of frame width to re-grab
 AREA_CHANGE = 0.25          # ...or change apparent area by this much (new distance)
 BLUR_MIN = 55.0             # variance-of-Laplacian floor; rejects motion-blurred frames
 
-# --- Solve defaults -------------------------------------------------------
-MAX_RMS_PX = 1.0            # overall reprojection error we consider acceptable
+# Solve.
+MAX_RMS_PX = 1.0            # acceptable overall reprojection error
 PRUNE_ERR_PX = 1.0          # drop individual views worse than this, then re-solve
 
 
-# ----------------------------------------------------------------------
-# Board generation
-# ----------------------------------------------------------------------
 def write_board_svg(path, cols, rows, square_mm):
-    """
-    Write a printable chessboard as SVG with real mm units.
-
-    SVG (not PNG) because the physical square size has to survive printing: an SVG
-    with mm units prints at exactly that size when you disable "fit to page" /
-    "shrink oversized pages". A margin of >= 1 square of white is left around the
-    board -- the corner finder needs that quiet zone.
-    """
+    """Write a printable chessboard SVG in real mm, with a one-square margin."""
     sq_x, sq_y = cols + 1, rows + 1          # printed squares from inner corners
     margin = square_mm
     w = sq_x * square_mm + 2 * margin
@@ -164,21 +99,14 @@ def write_board_svg(path, cols, rows, square_mm):
     print("  mount  : tape it FLAT to rigid board/glass. Any bow = bad calibration.")
 
 
-# ----------------------------------------------------------------------
-# Corner detection
-# ----------------------------------------------------------------------
 SUBPIX_CRITERIA = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.001)
 
 
 def find_corners(gray, pattern, fast=False):
-    """
-    Locate the inner corners. Returns Nx1x2 float32 array, or None.
+    """Locate the inner corners. Returns an Nx1x2 float32 array, or None.
 
-    findChessboardCornersSB (OpenCV >= 4.0) is markedly better than the classic
-    detector on blur, tilt and uneven lighting, and it already returns sub-pixel
-    positions. We use it for the real solve; `fast` uses the cheap classic path
-    with FAST_CHECK for the live overlay, where we only need "is a board roughly
-    there and where", not accuracy.
+    Uses findChessboardCornersSB when available (more robust, sub-pixel);
+    `fast` uses the cheap classic detector for the live overlay.
     """
     if fast:
         flags = (cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE
@@ -205,22 +133,12 @@ def find_corners(gray, pattern, fast=False):
 
 
 def sharpness(gray):
-    """Variance of the Laplacian -- the standard cheap focus/motion-blur score."""
+    """Variance of the Laplacian (higher = sharper)."""
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
-# ----------------------------------------------------------------------
-# Capture stage
-# ----------------------------------------------------------------------
 class Coverage:
-    """
-    Tracks WHERE in the frame and at WHAT distance we have seen the board.
-
-    Distortion coefficients are only constrained where you actually put the board,
-    and the edges/corners are exactly where distortion is largest -- so a pile of
-    centred shots leaves k1/k2 guessing. This turns "did I cover it?" into a
-    number on screen.
-    """
+    """Tracks where in the frame, and at what distance, the board has been seen."""
 
     def __init__(self, frame_w, frame_h):
         self.w, self.h = frame_w, frame_h
@@ -265,7 +183,7 @@ def draw_overlay(view, scale, corners, pattern, cov, shots, target, auto, blur, 
     """Annotate the preview: corners, coverage grid, counters, status."""
     h, w = view.shape[:2]
 
-    # 3x3 coverage grid -- a cell we already have is tinted green, empty stays red.
+    # 3x3 coverage grid: green = covered, red = still needed.
     for r in range(3):
         for c in range(3):
             x0, y0 = int(c * w / 3), int(r * h / 3)
@@ -298,13 +216,9 @@ def draw_overlay(view, scale, corners, pattern, cov, shots, target, auto, blur, 
 
 
 def open_source(args):
-    """
-    Return (grab_fn, close_fn) for the frame source.
+    """Return (grab_fn, close_fn) for the frame source.
 
-    The Pi path deliberately reuses PiCamera.start() (with LandOnAprilTag's
-    settings) so resolution, sensor mode and AE settings are identical to
-    flight. We grab the RAW array -- PiCamera.read_raw(), NOT PiCamera.read(),
-    which undistorts with the calibration we are trying to create.
+    Uses the flight camera setup, reading raw (not undistorted) frames.
     """
     if args.usb is not None:
         print(f"[warn] --usb {args.usb}: calibrating a DIFFERENT camera than the "
@@ -322,12 +236,11 @@ def open_source(args):
         return grab, cap.release
 
     if L is None:
-        sys.exit("LandOnAprilTag import failed -- cannot open the Pi camera. "
+        sys.exit("settings/camera import failed -- cannot open the Pi camera. "
                  "Run this on the Pi, or use `solve --from-dir`.")
 
     camera = PC.PiCamera(L).start()
     if args.lens_position is not None:
-        # AfMode 0 = Manual; LensPosition is in dioptres (1/metres), 0 = infinity.
         camera.picam2.set_controls({"AfMode": 0, "LensPosition": args.lens_position})
         print(f"focus LOCKED at LensPosition={args.lens_position} dioptres "
               f"-- PiCamera.start() must lock to the same value (AF_MODE=0, LENS_POSITION).")
@@ -397,8 +310,7 @@ def capture(args):
                     else:
                         moved = float(np.linalg.norm(centre - last_pts))
                         grew = abs(area - last_area) / max(area, last_area, 1.0)
-                        # Require a genuinely NEW view: either the board moved across
-                        # the frame or its apparent size changed (new distance).
+                        # Only take a new view: moved, or a new distance.
                         take = (moved > MOVE_FRAC * small.shape[1]) or (grew > AREA_CHANGE)
                 if take:
                     last_t, last_pts, last_area = now, centre, area
@@ -450,7 +362,6 @@ def capture(args):
             if len(shots) >= args.shots:
                 cells, missing = cov.holes()
                 if (cells == 0 and not missing) or args.no_preview:
-                    # Headless has no 'd' key, so the count is the only stop signal.
                     print("\ntarget reached." if not (cells or missing)
                           else f"\ntarget reached ({cov.summary()}).")
                     break
@@ -473,9 +384,6 @@ def capture(args):
     return out_dir
 
 
-# ----------------------------------------------------------------------
-# Solve stage
-# ----------------------------------------------------------------------
 def object_points(cols, rows, square_mm):
     """One board's 3D corner grid, Z=0, in metres."""
     objp = np.zeros((rows * cols, 3), np.float32)
@@ -488,8 +396,7 @@ def per_view_errors(objpoints, imgpoints, rvecs, tvecs, K, D):
     errs = []
     for objp, imgp, rv, tv in zip(objpoints, imgpoints, rvecs, tvecs):
         proj, _ = cv2.projectPoints(objp, rv, tv, K, D)
-        # reshape both to Nx2 -- the two corner finders disagree on channel layout,
-        # and cv2.norm refuses to compare CV_32FC1 against CV_32FC2.
+        # The two corner finders return different channel layouts.
         d = imgp.reshape(-1, 2).astype(np.float64) - proj.reshape(-1, 2)
         errs.append(float(np.sqrt((d ** 2).sum(axis=1).mean())))
     return errs
@@ -534,9 +441,7 @@ def solve(args, image_dir):
               f"{CAM_RES[0]}x{CAM_RES[1]}. The saved intrinsics are ONLY valid at "
               f"{size[0]}x{size[1]}.")
 
-    # CALIB_RATIONAL_MODEL adds k4..k6 -- worth it for wide/fisheye-ish lenses where
-    # the 5-coefficient model can't follow the edge distortion. Plain 5-coeff is the
-    # right default for the standard Camera Module 3.
+    # The rational model (k4..k6) is for wide lenses.
     flags = cv2.CALIB_RATIONAL_MODEL if args.rational else 0
 
     def run(objs, imgs):
@@ -548,8 +453,7 @@ def solve(args, image_dir):
     errs = per_view_errors(objpoints, imgpoints, rvecs, tvecs, K, D)
     print(f"  overall RMS reprojection error: {rms:.4f} px")
 
-    # A single bad view (board bowed, corner mis-ordered, motion blur) drags the
-    # whole fit. Drop the outliers and solve again on what's left.
+    # Drop outlier views and re-solve.
     if not args.no_prune:
         keep = [i for i, e in enumerate(errs) if e <= args.prune_err]
         dropped = [(used[i].name, errs[i]) for i in range(len(errs)) if i not in keep]
@@ -575,7 +479,6 @@ def report(rms, K, D, errs, used, size, args):
     fx, fy = K[0, 0], K[1, 1]
     cx, cy = K[0, 2], K[1, 2]
     w, h = size
-    # Field of view straight from the pinhole model (no sensor size needed).
     fovx = np.degrees(2 * np.arctan(w / (2 * fx)))
     fovy = np.degrees(2 * np.arctan(h / (2 * fy)))
 
@@ -589,8 +492,7 @@ def report(rms, K, D, errs, used, size, args):
           f"worst {max(errs):.3f} px ({used[int(np.argmax(errs))].name})")
     print("=" * 62)
 
-    # Sanity checks. These catch the failure modes that still "converge" to numbers
-    # that look plausible until the pose is 30% off in flight.
+    # Catch fits that converge to plausible-looking but wrong numbers.
     problems = []
     if rms > MAX_RMS_PX:
         problems.append(f"RMS {rms:.3f} px > {MAX_RMS_PX} px -- corners are not being "
@@ -616,10 +518,9 @@ def report(rms, K, D, errs, used, size, args):
 
 
 def save(K, D, rms, size, used, args):
-    """
-    Write the two pickles LandOnAprilTag.load_calibration() expects, plus a JSON
-    sidecar so future-you can tell what resolution/board/date they came from.
-    Any existing pair is moved into backup/<timestamp>/ first -- never overwritten.
+    """Write the two pickles plus a JSON sidecar describing them.
+
+    An existing pair is moved to backup/<timestamp>/ first.
     """
     CALIB_DIR.mkdir(parents=True, exist_ok=True)
     km = CALIB_DIR / "cameraMatrix.pkl"
@@ -669,17 +570,10 @@ def save(K, D, rms, size, used, args):
           "confirm the reported z matches the tape measure.")
 
 
-# ----------------------------------------------------------------------
-# Verify stage
-# ----------------------------------------------------------------------
 def verify(args):
-    """
-    Live raw-vs-undistorted A/B. Straight edges (a door frame, a table edge) that
-    bow in the raw feed must come out straight on the right -- especially near the
-    frame edges. If the right side looks MORE bent, the calibration is wrong.
-    """
+    """Live raw vs undistorted view. Straight edges should come out straight."""
     if L is None:
-        sys.exit("verify needs the Pi camera (LandOnAprilTag import failed).")
+        sys.exit("verify needs the Pi camera (settings/camera import failed).")
     K, D, params = PC.load_calibration()
     print(f"loaded fx={params[0]:.2f} fy={params[1]:.2f} cx={params[2]:.2f} "
           f"cy={params[3]:.2f}")
@@ -708,7 +602,6 @@ def verify(args):
         cv2.destroyAllWindows()
 
 
-# ----------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(
         description="Generate cameraMatrix.pkl / dist.pkl for the AprilTag pipeline.",

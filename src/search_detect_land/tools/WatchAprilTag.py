@@ -1,95 +1,20 @@
-"""
-Tag watcher  --  FLY IT MANUALLY (STABILIZE) AND SEE WHAT THE CAMERA SEES.
+"""Watch what the camera sees while you fly manually. Sends no flight commands.
 
-SENDS NO FLIGHT COMMANDS. Ever. Not a single SET_ATTITUDE_TARGET, no mode
-change, no arming. It only listens to the FC and looks at the camera, so it is
-safe to leave running in STABILIZE (or ALT_HOLD, or anything else) while you fly
-the quad by hand. The flight mode is recorded, never required and never changed.
+Only listens to the FC and looks at the camera, so it's safe to run in any
+mode while hand-flying. Writes the usual logs/WatchAprilTag_<stamp>.log/.csv/
+.mp4 (detections with altitude, per-frame exposure/gain/clip%/smear) and
+prints a summary on exit, including the greatest range the tag decoded at.
+Detections also go to the GCS as STATUSTEXT (--no-gcs-text to turn off).
 
-Why this exists
----------------
-"The program isn't detecting the tag" is not one question, it is four:
+    python3 tools/WatchAprilTag.py                    # record, no window over SSH
+    python3 tools/WatchAprilTag.py --no-mavlink       # camera only, no FC
+    python3 tools/WatchAprilTag.py --quad-sigma 0.0 --tag-size 0.20
+    python3 tools/WatchAprilTag.py --ev -2            # stop the tag clipping
 
-    is the tag detected at all?  ...on the ground?  ...in the air?
-    at what altitude does it stop?  and what does the frame look like when it does?
+Flags override the detector/camera settings for this run only. TAG_SIZE must
+be the real printed size, or every distance is scaled wrong.
 
-CenterOnAprilTag / LandOnAprilTag only tell you any of that while the ch6 switch
-is UP and they are flying the aircraft, which is a bad moment to be debugging
-perception. This script answers the four questions with no control authority at
-all: hand-fly the quad over the tag in STABILIZE and afterwards you have
-
-    logs/WatchAprilTag_<stamp>.log   TAG ID.. DETECTED / TAG LOST, with the
-                                     altitude and pose at each edge
-    logs/WatchAprilTag_<stamp>.csv   one row per frame: detections, pose,
-                                     detect time, loop rate, exposure, gain,
-                                     clip%, focus
-    logs/WatchAprilTag_<stamp>.mp4   the camera's point of view for the whole
-                                     flight, with the outline drawn round the
-                                     tag on every frame it was detected
-
-...plus a summary printed on exit: detection rate, per-id counts, and the
-GREATEST RANGE the tag actually decoded at, which is the number you want when
-you are deciding whether the detector or the flight code is at fault.
-
-While you are flying
---------------------
-You cannot read the console mid-flight, so detections also go out as MAVLink
-STATUSTEXT -- they pop up in Mission Planner / QGroundControl / on the OSD as
-the tag is picked up and lost. `--no-gcs-text` turns that off.
-
-Watching it (running over SSH)
-------------------------------
-Same deal as the other scripts: no DISPLAY means no preview window (cv2.imshow
-would raise), so the annotated view goes to the .mp4 instead. `scp` it off the
-Pi when you land -- that recording IS the deliverable here.
-
-    $ python3 tools/WatchAprilTag.py                  # record, no window over SSH
-    $ python3 tools/WatchAprilTag.py --no-mavlink     # bench: camera only, no FC
-    $ python3 tools/WatchAprilTag.py --quad-sigma 0.0 --tag-size 0.20   # try knobs
-    $ python3 tools/WatchAprilTag.py --ev -2                # stop the tag clipping
-
-Tag in frame but not decoding?
-------------------------------
-Three different faults look identical from the console. The overlay tells them
-apart -- it prints the exposure, the gain, the clipped-pixel fraction and the
-sensor's own focus figure-of-merit on every frame:
-
-    clip= even 1-2%             -> BLOWN OUT. The tag is white paper and AE
-                                   metered the dark ground, so the paper
-                                   saturated and took the black border with it.
-                                   Pull the exposure down:  --ev -2
-                                   Do NOT wait for a big number: clip% is over
-                                   the WHOLE frame, and a tag at altitude is a
-                                   small part of it. The 2026-07-30 run read
-                                   1.9% frame-wide while the tag itself was 55%
-                                   clipped with no black left on it at all.
-    exp= high (>10000us)        -> MOTION BLUR. Cap the shutter:
-                                   --manual-exposure-us 4000 --gain 6
-    exp= low but still blurry   -> AUTOFOCUS HUNTING. Pin the lens:
-                                   --fixed-focus 0        (0 dioptres = infinity)
-
-Clipping is the one that fools you, because the frame looks bright and healthy
--- the tag is a clean white rectangle with no pattern in it. Check clip% before
-you go chasing the detector: on 2026-07-30 a whole 57 s run decoded the tag ZERO
-times with the tag plainly in view the entire time, purely from this.
-
-Whatever works here goes into LandOnAprilTag's MAX_EXPOSURE_US /
-MANUAL_EXPOSURE_US / AF_MODE / EXPOSURE_VALUE, which is where every other script
-reads it from.
-
-Everything about the camera, the calibration and the detector is imported from
-LandOnAprilTag, so what this script sees IS what the flight scripts see -- if a
-tag decodes here it will decode there. The --tag-size / --quad-* / --tag-id
-flags override those constants FOR THIS RUN ONLY, so you can sweep detector
-settings in the field without editing (and risking) the flight code. The values
-actually used are written into the .log's config block, so a recording can never
-be separated from the settings that made it.
-
-  !!  TAG_SIZE MUST BE THE REAL PRINTED SIZE  !!
-  It is the black square's edge in metres (currently 0.125 in LandOnAprilTag).
-  A wrong TAG_SIZE does not stop detection -- it silently scales z, so every
-  altitude in the log and every landing decision downstream is wrong by the same
-  factor. Measure the tag you actually taped down.
+Troubleshooting a tag that's in frame but not decoding: docs/tools.md.
 """
 
 import argparse
@@ -100,51 +25,26 @@ from pathlib import Path
 
 import cv2
 
-# Import the REAL flight code so this tool uses the identical camera, calibration
-# and detector as the flight scripts (single source of truth). Importing does NOT
-# open the camera or MAVLink -- that lives under LandOnAprilTag's __main__ guard.
-from search_detect_land.missions import LandOnAprilTag as L
+from search_detect_land.old_missions import LandOnAprilTag as L
 from search_detect_land import Platform
-from search_detect_land import FlightComms
-from search_detect_land import FlightConfig
-from search_detect_land import FlightLog
-from search_detect_land import FlightVideo
+from search_detect_land import comms
+from search_detect_land import config
+from search_detect_land import flight_log
+from search_detect_land import flight_video
 
 from pymavlink import mavutil
 
 
-# A single dropped frame is normal (motion blur, a bad exposure), so don't cry
-# "lost" on the first miss -- wait this long without any detection first.
-TAG_LOST_GRACE_S = 1.0
-# While nothing is in view, repeat the "still looking" line this often, so a
-# silent log means "script died", not "no tag".
-NO_TAG_NOTE_S = 5.0
-# Heartbeat line with the running detection rate, so a long flight's log shows
-# progress even when the tag is never seen.
-STATUS_PERIOD_S = 15.0
-# Camera metadata (exposure, focus, gain) costs a frame wait, so sample it
-# slowly -- it changes on the timescale of the light, not the frame.
-META_PERIOD_S = 1.0
-# A pixel at or above this is "clipped" for the clip% figure. Not 255: the ISP's
-# tone curve lands saturated pixels a couple of counts short, so 255 alone
-# undercounts badly (the 2026-07-30 run topped out at 252).
-CLIP_LEVEL = 250
-# Cells across a tag36h11 black square: 6x6 of payload plus a one-cell black
-# border. Dividing the tag's pixel width by this gives the smallest feature the
-# detector has to resolve, which is what motion smear has to stay inside.
-TAG_CELLS = 8
-# Smear is called BLURRED past this fraction of a cell. A third is a working
-# rule of thumb, not a measured cliff -- the real limit depends on contrast and
-# QUAD_SIGMA, so treat it as a flag to investigate, not a verdict.
-SMEAR_CELL_FRACTION = 1.0 / 3.0
-# Floor on the gap between STATUSTEXT messages, so a tag flickering on the edge
-# of detection cannot flood the telemetry link (it is the same link the pilot
-# needs for everything else).
-GCS_MIN_INTERVAL_S = 2.0
+TAG_LOST_GRACE_S = 1.0      # missing this long = "lost"
+NO_TAG_NOTE_S = 5.0         # "still looking" log interval
+STATUS_PERIOD_S = 15.0      # periodic status line
+META_PERIOD_S = 1.0         # camera metadata sample interval (costs a frame wait)
+CLIP_LEVEL = 250            # pixel >= this counts as clipped (the ISP tops out ~252)
+TAG_CELLS = 8               # tag36h11: 6x6 payload + 1-cell border each side
+SMEAR_CELL_FRACTION = 1.0 / 3.0   # smear past this fraction of a cell = blurred
+GCS_MIN_INTERVAL_S = 2.0    # rate limit for STATUSTEXT
 
-# Overlay colours (BGR). The target tag is green like every other script in the
-# repo; a tag we are filtering OUT is drawn grey, so "it IS detecting something,
-# just not the id you asked for" is obvious in the recording.
+# Overlay colours (BGR). Tags filtered out by TARGET_TAG_ID are grey.
 COLOR_TAG = (0, 255, 0)
 COLOR_OTHER = (150, 150, 150)
 COLOR_CENTRE = (0, 0, 255)
@@ -203,20 +103,14 @@ def parse_args(argv=None):
                         "(0 = infinity, 1.0 = 1 m, 2.0 = 0.5 m). Try this if "
                         "capping exposure did not sharpen fast motion -- AF "
                         "hunting looks just like blur.")
-    FlightConfig.config_args(p)
+    config.config_args(p)
     return p.parse_args(argv)
 
 
 def apply_overrides(args, log):
-    """Push the CLI overrides into LandOnAprilTag's constants for this run.
+    """Apply the CLI overrides to LandOnAprilTag's settings for this run.
 
-    The camera/detector helpers read these module globals when they are called,
-    which happens after this -- so setting them here is all that is needed, and
-    nothing on disk is modified.
-
-    Runs AFTER flight.toml has been applied, so an explicit flag always beats
-    the file: the point of the flags is sweeping a setting in the field without
-    editing anything.
+    Runs after flight.toml, so flags win. Nothing on disk changes.
     """
     if args.tag_size is not None:
         L.TAG_SIZE = args.tag_size
@@ -239,7 +133,7 @@ def apply_overrides(args, log):
     if args.fixed_focus is not None:
         L.AF_MODE = 0
         L.LENS_POSITION = args.fixed_focus
-    FlightConfig.refresh_derived(L)     # keep SEND_PERIOD in step with SEND_HZ
+    config.refresh_derived(L)     # keep SEND_PERIOD in step with SEND_HZ
     log.config(TAG_SIZE=L.TAG_SIZE, TARGET_TAG_ID=L.TARGET_TAG_ID,
                CAM_RES=L.CAM_RES, SENSOR_MODE=L.SENSOR_MODE,
                QUAD_DECIMATE=L.QUAD_DECIMATE, QUAD_SIGMA=L.QUAD_SIGMA,
@@ -252,18 +146,15 @@ def apply_overrides(args, log):
 
 
 def connect_fc(args, log):
-    """Connect to the FC for TELEMETRY ONLY. Returns the link, or None.
+    """Connect to the FC for telemetry only. Returns the link, or None.
 
-    Nothing here is required: this script's job is perception, so a missing or
-    unpowered FC degrades to "no mode/altitude in the log" rather than stopping
-    the run. The only bytes we ever send are stream requests and (optionally)
-    STATUSTEXT -- never a control message.
+    Without an FC the run carries on camera-only.
     """
     if args.no_mavlink:
         log.event("--no-mavlink: camera only, not connecting to the FC.")
         return None
     try:
-        mav = FlightComms.connect(L, log, timeout=args.fc_timeout,
+        mav = comms.connect(L, log, timeout=args.fc_timeout,
                                   purpose="telemetry only")
     except Exception as exc:
         log.event("!! Cannot open %s (%s) -- carrying on camera-only.",
@@ -275,23 +166,14 @@ def connect_fc(args, log):
         return None
     log.event("Heartbeat: system %d, component %d",
               mav.target_system, mav.target_component)
-    # Altitude is the single most useful number to have next to a detection --
-    # "it stopped seeing the tag at 6 m" is the answer we are usually after.
     L.request_message_interval(mav, mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 4)
-    # Tilt rate at 10 Hz: paired with the exposure it gives the SMEAR in pixels,
-    # which is the difference between "the tag was too blurry" and a number you
-    # can act on. 10 Hz to match the vision loop -- a rate sampled slower than
-    # the frames would average away exactly the spikes that break detection.
+    # Tilt rate, for the motion-smear estimate.
     L.request_message_interval(mav, mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE, 10)
     return mav
 
 
 def gcs_say(mav, args, state, text):
-    """Send one STATUSTEXT, rate-limited. Best effort, never raises.
-
-    `state` carries the last-sent time between calls so the limiter survives
-    across the two places that report (detected / lost).
-    """
+    """Send one rate-limited STATUSTEXT. Never raises."""
     if mav is None or args.no_gcs_text:
         return
     now = time.monotonic()
@@ -306,14 +188,8 @@ def gcs_say(mav, args, state, text):
 
 
 def read_meta(picam2, log_once):
-    """Exposure / gain / focus from the camera, or {} if unavailable.
-
-    FocusFoM is the useful one for this job: it is the sensor's own focus
-    figure-of-merit, and a frame with a low FoM is a blurry frame, which is the
-    usual reason a tag that "should" be visible does not decode. ExposureTime
-    tells you the other half (long exposure -> motion blur while moving).
-    """
-    if picam2 is None:              # sim camera: no metadata to read
+    """Exposure / gain / focus metadata from the camera, or {}."""
+    if picam2 is None:              # sim camera
         return {}
     try:
         return picam2.capture_metadata() or {}
@@ -329,8 +205,7 @@ def draw_tag(frame, r, is_target, tz=None):
     for i in range(4):
         cv2.line(frame, tuple(corners[i]), tuple(corners[(i + 1) % 4]),
                  color, 2, cv2.LINE_AA)
-    # Solid blobs on the corners: at altitude the outline is only a few pixels
-    # across and the plain quad becomes hard to see in a replay.
+    # Corner dots stay visible when the tag is tiny.
     for c in corners:
         cv2.circle(frame, tuple(c), 3, color, -1)
     centre = tuple(r.center.astype(int))
@@ -351,14 +226,7 @@ def _median(xs):
 
 
 def diagnose_exposure(log, diag, picam2):
-    """Turn the run's exposure/gain/smear samples into a recommendation.
-
-    The three camera faults are all measurable now, so say which one actually
-    happened instead of leaving a CSV for someone to squint at later. Everything
-    here is reported, never applied -- picking a shutter speed is a decision
-    about a specific flight in specific light, not something a summary should
-    make on your behalf.
-    """
+    """Log which camera fault (cap, blur, clipping) this run showed. Reports only."""
     exps = [e for e in diag["exposure"] if e]
     gains = [g for g in diag["gain"] if g]
     clips = diag["clip"]
@@ -374,13 +242,8 @@ def diagnose_exposure(log, diag, picam2):
         log.event("  exposure: median %.2f ms   gain: median %.2f",
                   exp_med / 1000.0, gain_med or float("nan"))
 
-    # 1. Did the shutter cap actually do anything?
-    #
-    # Coming in under the cap does NOT mean the cap worked -- in bright light AE
-    # picks a short exposure by itself, and a completely inoperative cap looks
-    # identical from the exposure alone. So ask the camera whether the cap is
-    # even enforceable in this mode (the same check PiCamera.check_shutter_cap does) and report
-    # that, rather than inferring it from a number that cannot tell them apart.
+    # 1. Is the shutter cap enforceable in this mode? (A short exposure alone
+    # doesn't prove it; bright light gives that anyway.)
     if exp_med and L.MANUAL_EXPOSURE_US <= 0 and L.MAX_EXPOSURE_US > 0:
         try:
             mode_min = picam2.camera_controls["FrameDurationLimits"][0]
@@ -408,10 +271,7 @@ def diagnose_exposure(log, diag, picam2):
             log.event("  shutter cap is enforceable and holding (asked %d us, "
                       "got %.0f us).", L.MAX_EXPOSURE_US, exp_med)
 
-    # 1b. The question the indoor A/B could not answer: is the shutter short
-    # enough in THIS light? Indoors AE runs ~17 ms and blur dominates; outdoors
-    # it should pick a fraction of a millisecond on its own. Measure, never
-    # assume -- the difference decides whether pinning is needed at all.
+    # 1b. Is the shutter short enough in this light?
     if exp_med:
         if exp_med <= L.BLUR_CEILING_US:
             log.event("  shutter is %.2f ms, under the %.1f ms blur ceiling -- "
@@ -424,7 +284,7 @@ def diagnose_exposure(log, diag, picam2):
                       "the light is poor, not the settings.",
                       exp_med / 1000.0, L.BLUR_CEILING_US / 1000.0)
 
-    # 2. Clipping -- the fault that looks like a healthy bright picture.
+    # 2. Clipping.
     clip_med = _median(clips)
     if clip_med is not None:
         worst = max(clips)
@@ -435,7 +295,7 @@ def diagnose_exposure(log, diag, picam2):
                       "has no black border left to find. Lower it: --ev %.1f",
                       min(L.EXPOSURE_VALUE - 1.0, -1.0))
 
-    # 3. Motion smear, judged against the tag cell it has to stay inside.
+    # 3. Motion smear relative to the tag's cell size.
     if smears:
         log.event("  motion smear: median %.2f px  p90 %.2f px  worst %.2f px",
                   _median(smears), sorted(smears)[int(len(smears) * 0.9)],
@@ -450,7 +310,7 @@ def diagnose_exposure(log, diag, picam2):
     elif not diag["tilt_seen"]:
         log.event("  motion smear: not measured (no FC telemetry this run).")
 
-    # 4. Can you afford a shorter shutter? Gain headroom is the honest limit.
+    # 4. Gain headroom: how short a shutter this light allows.
     if exp_med and gain_med:
         try:
             gmax = picam2.camera_controls["AnalogueGain"][1]
@@ -472,7 +332,7 @@ def diagnose_exposure(log, diag, picam2):
 
 
 def summarise(log, stats, frames, frames_with_tag, elapsed, video):
-    """The point of the whole run: did it see the tag, and how far away."""
+    """Log detection rate and the range each tag decoded at."""
     log.event("=" * 62)
     log.event("SUMMARY")
     rate = (frames / elapsed) if elapsed > 0 else 0.0
@@ -487,8 +347,6 @@ def summarise(log, stats, frames, frames_with_tag, elapsed, video):
                   "tag36h11? is it big enough in the image?")
     for tid in sorted(stats):
         s = stats[tid]
-        # z_max is the headline number: the greatest range at which this tag
-        # actually decoded, i.e. the altitude ceiling of the whole pipeline.
         log.event("  ID%-4d %6d frames  decoded out to %.2f m (closest %.2f m)"
                   "  best margin %.0f  %s",
                   tid, s["count"], s["z_max"], s["z_min"], s["margin_max"],
@@ -500,23 +358,19 @@ def summarise(log, stats, frames, frames_with_tag, elapsed, video):
 
 def main(args=None):
     args = args if args is not None else parse_args()
-    log = FlightLog.open_log("WatchAprilTag")
+    log = flight_log.open_log("WatchAprilTag")
     log.event("PASSIVE WATCH -- no flight commands are sent. Safe to run while "
               "hand-flying in STABILIZE.")
-    # flight.toml first, then the CLI flags on top of it. This script sends
-    # nothing, so a bad config is a reason to stop rather than a hazard -- but
-    # stopping still beats silently watching with settings you did not choose.
+    # flight.toml first, then the CLI flags on top.
     try:
-        FlightConfig.load_from_args(args, log, L)
-    except FlightConfig.ConfigError as exc:
+        config.load_from_args(args, log, L)
+    except config.ConfigError as exc:
         log.event("!! Bad config:\n%s", exc)
         log.close()
         return
     apply_overrides(args, log)
 
     show_window, video = L.open_view(args, log)
-    # Without a window and without a recording there is nothing to draw for, so
-    # skip the colour remap in PiCamera.read entirely (it is not free at CAM_RES).
     draw = show_window or (video is not None)
 
     mav = connect_fc(args, log)
@@ -527,14 +381,13 @@ def main(args=None):
     camera = Platform.open_camera(L, log).start()
     camera_params = camera.camera_params
     fx_px = camera_params[0]      # focal length in px; sets the smear scale
-    picam2 = camera.picam2        # raw camera: exposure metadata + mode limits
-                                  # only. None in the sim -- nothing to read.
+    picam2 = camera.picam2        # for metadata only; None in the sim
     detector = L.build_detector()
     log.event("Watching for tag36h11 (%s). Ctrl-C to stop and write the "
               "summary.",
               "any id" if L.TARGET_TAG_ID is None else f"id {L.TARGET_TAG_ID}")
 
-    # Per-id detection bookkeeping -- this is what the summary is built from.
+    # Per-id detection stats, for the summary.
     stats = {}
     state = {"last_gcs": 0.0}
     frames = 0
@@ -546,8 +399,7 @@ def main(args=None):
     meta = {}
     alt_m = None
     tilt_dps = None       # body tilt rate from the FC; None = no telemetry
-    # Samples for the end-of-run exposure/blur diagnosis. Plain lists: a run is
-    # minutes long at ~10 fps, so this is a few thousand floats, not a concern.
+    # Samples for the end-of-run exposure diagnosis.
     diag = {"exposure": [], "gain": [], "clip": [], "smear": [],
             "blurred": 0, "with_tag_and_smear": 0, "tilt_seen": False}
     mode = "n/a"
@@ -564,8 +416,7 @@ def main(args=None):
     t_start = time.monotonic()
     try:
         while True:
-            # Drain telemetry so `mode` and the altitude stay current. Never
-            # block: the vision loop is the thing that has to keep running.
+            # Drain telemetry without blocking.
             if mav is not None:
                 while True:
                     msg = mav.recv_match(blocking=False)
@@ -575,9 +426,7 @@ def main(args=None):
                     if msg.get_type() == 'VFR_HUD':
                         alt_m = msg.alt
                     elif msg.get_type() == 'ATTITUDE':
-                        # Body tilt rate is what smears the image. Roll and
-                        # pitch only -- yaw rotates the tag in frame but does
-                        # not translate it across the sensor nearly as fast.
+                        # Roll/pitch rate is what smears the image.
                         tilt_dps = math.degrees(
                             math.hypot(msg.rollspeed, msg.pitchspeed))
                 mode = mav.flightmode
@@ -585,18 +434,10 @@ def main(args=None):
             shot = camera.read(want_color=draw)
             frame, gray = shot.color, shot.gray
 
-            # How much of the frame is pinned at white. This is the number that
-            # tells you the exposure is wrong in the way that kills detection:
-            # a clipped tag has no black border, and no border means no quad.
-            # Subsampled 4x in each axis -- we want a percentage, not a census,
-            # and the full 2304x1296 scan would cost real time in the loop.
+            # Percent of the frame clipped to white (subsampled for speed).
             clip_pct = float((gray[::4, ::4] >= CLIP_LEVEL).mean()) * 100.0
 
-            # How far the image slid across the sensor while the shutter was
-            # open:  smear_px = fx * tilt_rate * exposure. This is the whole
-            # motion-blur question reduced to one number per frame -- compare it
-            # against the tag's CELL size (drawn on the overlay) rather than
-            # against any fixed threshold, because a cell shrinks with range.
+            # Motion blur in pixels: fx * tilt_rate * exposure.
             smear_px = None
             exp_us = meta.get("ExposureTime")
             if tilt_dps is not None and exp_us:
@@ -619,7 +460,6 @@ def main(args=None):
 
             now = time.monotonic()
             if last_loop is not None and now > last_loop:
-                # Smoothed, because a single slow frame is not "the loop rate".
                 inst_hz = 1.0 / (now - last_loop)
                 loop_hz = inst_hz if not loop_hz else 0.8 * loop_hz + 0.2 * inst_hz
             last_loop = now
@@ -629,7 +469,6 @@ def main(args=None):
                 last_meta = now
                 meta = read_meta(picam2, meta_warn)
 
-            # ---- Detections ------------------------------------------------
             target = None       # the one matching TARGET_TAG_ID (or the first)
             seen_now = set()
             for r in results:
@@ -650,8 +489,7 @@ def main(args=None):
                 s["z_max"] = max(s["z_max"], tz)
                 s["margin_max"] = max(s["margin_max"], float(r.decision_margin))
 
-                # Edge-triggered: a tag held in view logs ONE line, not one per
-                # frame -- otherwise the interesting edges drown in the stream.
+                # Log once when a tag appears, not every frame.
                 if not s["visible"]:
                     s["visible"] = True
                     tx, ty, _ = r.pose_t.flatten()
@@ -666,8 +504,6 @@ def main(args=None):
 
                 if is_target and target is None:
                     target = r
-                    # Smear only matters relative to the tag we actually have a
-                    # range for, so score it here rather than per frame.
                     if smear_px is not None:
                         diag["with_tag_and_smear"] += 1
                         cell = fx_px * L.TAG_SIZE / (TAG_CELLS * max(tz, 0.01))
@@ -680,7 +516,6 @@ def main(args=None):
                 last_any_seen = now
                 frames_with_tag += 1
 
-            # ---- Lost edges --------------------------------------------------
             for tid, s in stats.items():
                 if s["visible"] and tid not in seen_now and \
                         (now - s["last"]) >= TAG_LOST_GRACE_S:
@@ -699,8 +534,6 @@ def main(args=None):
                     log.event("... no tag in view yet (nothing detected since "
                               "start)")
 
-            # Periodic proof-of-life with the running numbers, so the log is
-            # useful even on a flight where the tag never appeared.
             if now - last_status >= STATUS_PERIOD_S:
                 last_status = now
                 log.event("[watch] t=%.0fs  %.1f fps  detect %.0f ms  "
@@ -709,7 +542,6 @@ def main(args=None):
                           frames, mode,
                           "?" if alt_m is None else f"{alt_m:.1f}")
 
-            # ---- Log one row per frame --------------------------------------
             row = dict(mode=mode, active=0,
                        phase="TAG" if seen_now else "SEARCH",
                        tag=int(bool(seen_now)), n_tags=len(results),
@@ -735,7 +567,6 @@ def main(args=None):
                            decision_margin=round(float(target.decision_margin), 1))
             log.row(**row)
 
-            # ---- Overlay + recording ----------------------------------------
             if draw:
                 if target is not None:
                     tx, ty, tz = target.pose_t.flatten()
@@ -749,10 +580,7 @@ def main(args=None):
                 exp = meta.get("ExposureTime")
                 fom = meta.get("FocusFoM")
                 gain = meta.get("AnalogueGain")
-                # Smear alone means nothing -- 3 px is harmless on a tag filling
-                # the frame and fatal on one at 8 m. Show it against the CELL it
-                # has to stay inside, and name the verdict so the recording can
-                # be read back without doing arithmetic.
+                # Show smear relative to the tag's cell size.
                 if smear_px is None:
                     smear_line = ("smear: n/a (no FC telemetry)" if tilt_dps is None
                                   else "smear: n/a (no exposure metadata)")
@@ -764,7 +592,7 @@ def main(args=None):
                         cell = fx_px * L.TAG_SIZE / (TAG_CELLS * max(tz, 0.01))
                         smear_line += (f"  cell={cell:5.2f}px  "
                                        f"{'OK' if smear_px <= cell * SMEAR_CELL_FRACTION else 'BLURRED'}")
-                FlightVideo.draw_status(frame, [
+                flight_video.draw_status(frame, [
                     f"WatchAprilTag  t={log.elapsed():6.1f}s  PASSIVE",
                     f"mode={mode}  alt={'?' if alt_m is None else f'{alt_m:.1f}m'}"
                     f"  {loop_hz:.1f}fps  detect {detect_ms:.0f}ms",
@@ -776,7 +604,7 @@ def main(args=None):
                     f"{'' if fom is None else f' focus={fom}'}",
                     smear_line,
                 ])
-                FlightVideo.draw_crosshair(frame)
+                flight_video.draw_crosshair(frame)
                 cv2.putText(frame, "PASSIVE WATCH: NO COMMANDS SENT",
                             (10, frame.shape[0] - 10),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 165, 255), 2)
@@ -796,9 +624,7 @@ def main(args=None):
         summarise(log, stats, frames, frames_with_tag,
                   time.monotonic() - t_start, video)
         try:
-            # Before stop(), so the camera can still be asked for its control
-            # limits. Wrapped because a diagnosis is a nicety -- it must never
-            # mask the real exception or leave the camera running.
+            # Before stop(), while the camera can still report its limits.
             diagnose_exposure(log, diag, picam2)
         except Exception as exc:
             log.event("(exposure diagnosis skipped: %s)", exc)

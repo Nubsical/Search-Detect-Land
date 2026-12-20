@@ -1,53 +1,17 @@
-"""
-Fetch and summarise the FLIGHT CONTROLLER's own dataflash logs (.BIN).
+"""Fetch and summarise the flight controller's own dataflash logs (.BIN).
 
-This is the OTHER half of the logging story. `FlightLog.py` records what the Pi
-did (commands we sent, what the camera saw). This script pulls what the FC
-recorded internally -- the vehicle's own account of the same flight.
+flight_log.py records what the Pi did; these are the FC's record of the same
+flight. `summarise` turns a .BIN into a small readable .txt and .csv.
 
-    python tools/FetchFcLogs.py list                 # what logs are on the FC
+    python tools/FetchFcLogs.py list                 # logs on the FC
     python tools/FetchFcLogs.py get last             # download the most recent
     python tools/FetchFcLogs.py get 42               # download log id 42
     python tools/FetchFcLogs.py get last --out ./x   # somewhere other than logs/fc/
-    python tools/FetchFcLogs.py summarise <file.BIN> # -> readable .txt + .csv
+    python tools/FetchFcLogs.py summarise <file.BIN> # -> _summary.txt + _trace.csv
 
-Why `summarise` exists
-----------------------
-A .BIN is megabytes of packed binary; nobody (human or otherwise) can read it
-directly, and it is far too big to paste into a chat. `summarise` reads it
-locally and writes two small, shareable files:
-
-  <name>_summary.txt  mode timeline, errors, statustexts, arm/disarm events
-  <name>_trace.csv    the numeric columns that matter, downsampled
-
-Those two ARE the thing to share when you want someone to look at a flight.
-
-What to look for (given what we have been chasing)
---------------------------------------------------
-The FC's ATT message logs DESIRED vs ACHIEVED attitude:
-
-    DesRoll/Roll, DesPitch/Pitch, DesYaw/Yaw
-
-If our SET_ATTITUDE_TARGET messages are being accepted, DesRoll/DesPitch/DesYaw
-follow what the companion asked for. If they sit at zero (or just track the RC
-sticks) while our Pi-side log shows commands going out, the FC is discarding
-them -- which is precisely the type_mask failure. Cross-reference the Pi's
-`cmd_*` columns against these `Des*` columns and the answer is unambiguous.
-
-CTUN answers the altitude question: DCRt (desired climb rate) vs CRt (actual),
-plus DAlt/Alt and ThO (throttle out). If DCRt is ~0 through the mode change and
-the quad still rose, the step came from the altitude controller taking over,
-not from a commanded climb.
-
-Speed warning
--------------
-Downloading over MAVLink at 115200 baud is SLOW -- roughly 5-8 KB/s in
-practice, so a 10 MB log can take 20-30 minutes. For anything large, pulling
-the FC's SD card and copying the file directly is far quicker. Raising the
-link's SERIALn_BAUD helps if you download often. `list` shows sizes and an
-estimate first so you can decide before committing.
-
-  !!  Do this on the ground, disarmed. It saturates the telemetry link.  !!
+Downloading at 115200 baud runs ~5-8 KB/s (a 10 MB log takes 20-30 min); for
+big logs, copy them off the FC's SD card instead. Do it on the ground,
+disarmed: it saturates the link. What to look for: docs/tools.md.
 """
 
 import argparse
@@ -59,12 +23,11 @@ from pathlib import Path
 
 from pymavlink import mavutil
 
-# Reuse the connection settings so there is one place to change them.
 try:
-    from search_detect_land.missions import LandOnAprilTag as L
-    CONNECTION_STRING = L.CONNECTION_STRING
-    BAUD_RATE = L.BAUD_RATE
-except Exception:      # importing pulls in cv2/picamera2; fall back if absent
+    from search_detect_land import settings
+    CONNECTION_STRING = settings.CONNECTION_STRING
+    BAUD_RATE = settings.BAUD_RATE
+except Exception:      # fall back if the package is not installed
     CONNECTION_STRING = '/dev/ttyAMA0'
     BAUD_RATE = 115200
 
@@ -122,8 +85,7 @@ def _fmt_utc(t):
 
 
 def _eta(size_bytes, baud):
-    """Rough wall-clock estimate. ~10 bits/byte on the wire, and the log
-    protocol's framing overhead means we net well under the raw rate."""
+    """Rough download time estimate."""
     bytes_per_s = (baud / 10.0) * 0.55
     return size_bytes / max(bytes_per_s, 1.0)
 
@@ -192,7 +154,6 @@ def download_log(mav, log_id, size, out_path):
             sys.stdout.flush()
             last_report = now
 
-        # Nothing arriving -> ask again for what is still missing.
         if now - last_rx > STALL_TIMEOUT_S:
             stalls += 1
             if stalls > MAX_STALLS:
@@ -255,11 +216,9 @@ def cmd_get(mav, which, out_dir):
     return 0 if ok else 1
 
 
-# ----------------------------------------------------------------------
-# Offline summarising -- no FC connection needed
-# ----------------------------------------------------------------------
+# Offline summarising (no FC connection needed).
 def summarise(bin_path, out_dir=None):
-    """Turn a .BIN into a small readable .txt + .csv worth sharing."""
+    """Turn a .BIN into a small readable .txt + .csv."""
     bin_path = Path(bin_path)
     if not bin_path.exists():
         print(f"No such file: {bin_path}")
@@ -280,8 +239,7 @@ def summarise(bin_path, out_dir=None):
     last_trace_t = -1e9
     TRACE_DT = 0.2       # ~5 Hz is plenty for eyeballing and keeps the CSV small
 
-    # Latest value of each thing we care about, so a row is filled in from
-    # whichever messages have arrived most recently.
+    # Latest value of each field, used to fill each row.
     cur = {k: "" for k in (
         "mode", "DesRoll", "Roll", "DesPitch", "Pitch", "DesYaw", "Yaw",
         "DesRateYaw", "RateYaw", "DAlt", "Alt", "DCRt", "CRt", "ThO", "ch6")}

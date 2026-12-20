@@ -1,45 +1,17 @@
-"""
-SimCamera -- a Gazebo camera sensor as a frame source.
+"""A Gazebo camera sensor as a frame source, interchangeable with PiCamera.
 
-Drop-in for PiCamera: same constructor, same start/read/read_raw/stop/close,
-same Frame, same `camera_params`. The flight scripts cannot tell which one they
-were given -- Platform.open_camera() picks.
+Subscribes to the camera's gz-transport image and camera_info topics. The
+intrinsics come from camera_info (Gazebo's pinhole camera has no distortion,
+so the Pi's calibration files are not used). Frames are converted to BGR so
+they look the same as the Pi's.
 
-How frames get here
--------------------
-Gazebo renders the camera sensor in the world file and publishes every frame on
-a gz-transport topic (Gazebo's own pub/sub; no ROS). We subscribe to two:
+Settings on `cfg` (defaults in Platform.py):
+  SIM_CAMERA_TOPIC      image topic
+  SIM_CAMERA_DELAY_S    extra latency per frame, to mimic the Pi's slow detect()
+  SIM_CAMERA_RATE_HZ    max frames per second handed out (0 = all)
+  SIM_CAMERA_TIMEOUT_S  how long to wait for Gazebo before giving up
 
-  <SIM_CAMERA_TOPIC>               gz.msgs.Image -- the pixels (RGB_INT8)
-  <SIM_CAMERA_TOPIC>/../camera_info gz.msgs.CameraInfo -- the intrinsics
-
-The subscription callback runs on gz-transport's own thread and only stores the
-newest frame; read() hands frames out from there.
-
-What is different from the Pi camera, and why
----------------------------------------------
-- Calibration: Gazebo's pinhole camera has NO lens distortion, and it tells us
-  its exact intrinsics on camera_info. So camera_params come from that topic,
-  not from resources/calibration/*.pkl -- those describe the IMX708's lens, and
-  using them here would scale every pose wrong. There is no undistort step.
-- Pixel order: Gazebo sends RGB. Picamera2's "RGB888" is BGR in memory (which is
-  why the flight code converts with BGR2GRAY), so we convert RGB -> BGR here and
-  the frames look identical to the rest of the code.
-- Exposure / autofocus: nothing to set. `picam2` is None, so tools that read
-  camera metadata (WatchAprilTag) skip it.
-- Speed: a PC detects a tag far faster than the Pi's ~125 ms, so the sim loop
-  would run with much less delay than the real one and make the controller look
-  more stable than it is. SIM_CAMERA_DELAY_S holds every frame back by that
-  long before read() may return it, to put the missing delay back in.
-
-Settings (on `cfg`, normally the LandOnAprilTag module; defaults in Platform.py):
-  SIM_CAMERA_TOPIC     image topic, e.g. /world/<w>/model/<m>/.../sensor/camera/image
-  SIM_CAMERA_DELAY_S   extra latency added to each frame, seconds (0 = none)
-  SIM_CAMERA_RATE_HZ   most frames per second read() hands out (0 = all)
-  SIM_CAMERA_TIMEOUT_S how long start()/read() wait for Gazebo before giving up
-
-gz.transport13 / gz.msgs10 are imported inside start(), so this module imports
-anywhere; they only exist in the simulator environment (~/gz-harmonic).
+gz-transport is imported inside start(); it only exists in ~/gz-harmonic.
 """
 
 import collections
@@ -60,7 +32,7 @@ class SimCamera:
     def __init__(self, cfg, log=None):
         self.cfg = cfg
         self.log = log
-        self.picam2 = None              # no Pi camera here; see module docstring
+        self.picam2 = None              # no Pi camera in the sim
         self.camera_matrix = None
         self.dist_coeffs = None
         self.camera_params = None       # [fx, fy, cx, cy], from camera_info
@@ -74,7 +46,7 @@ class SimCamera:
     def _say(self, msg, *a):
         (self.log.event if self.log is not None else print)(msg % a if a else msg)
 
-    # ---- gz-transport callbacks (run on gz's thread) ----
+    # gz-transport callbacks (run on gz's thread)
     def _on_image(self, msg):
         t = time.monotonic()
         try:
@@ -91,7 +63,6 @@ class SimCamera:
             self._info = msg
             self._cond.notify_all()
 
-    # ---- lifecycle ----
     def start(self):
         """Subscribe, wait for the intrinsics and a first frame. Returns self."""
         from gz.transport13 import Node
@@ -151,17 +122,11 @@ class SimCamera:
     def close(self):
         self.stop()
 
-    # ---- frames ----
     def _next_rgb(self):
-        """Block until a frame newer than the last one is due; return (t, rgb).
+        """Block until a new frame is due; return (t, rgb).
 
-        Like Picamera2.capture_array(), each call waits for a NEW frame rather
-        than handing back the same one again -- otherwise the loop would spin,
-        re-detecting one image at thousands of Hz, and run at a rate the real
-        quad never could. "Due" means it arrived at least SIM_CAMERA_DELAY_S
-        ago; among the due frames the newest wins, older ones are dropped.
-        SIM_CAMERA_RATE_HZ additionally spaces returned frames at least
-        1/rate apart (by capture time), like the Pi's ~5.6 Hz loop.
+        Never returns the same frame twice. A frame is due once it is
+        SIM_CAMERA_DELAY_S old; the newest due frame wins.
         """
         delay = self.cfg.SIM_CAMERA_DELAY_S
         rate = self.cfg.SIM_CAMERA_RATE_HZ
@@ -181,27 +146,21 @@ class SimCamera:
                     raise SimCameraError(
                         f"no new frame from Gazebo for "
                         f"{self.cfg.SIM_CAMERA_TIMEOUT_S:.0f}s -- paused or closed?")
-                # Wake when a frame arrives, or when the oldest pending one
-                # becomes due.
+                # Wake on a new frame or when the oldest pending one is due.
                 pending = [f[0] for f in self._frames
                            if f[0] > self._last_t and f[0] >= earliest]
                 wait = (min(pending) + delay - now) if pending else (deadline - now)
                 self._cond.wait(max(0.001, min(wait, deadline - now)))
 
     def read(self, want_color=True):
-        """Next frame as a Frame(gray, color, t) -- same contract as PiCamera.
-
-        t is when the frame ARRIVED from Gazebo (time.monotonic()), i.e. the
-        capture time, not when read() returned it: with SIM_CAMERA_DELAY_S set,
-        read() returns it that much later, exactly like the real pipeline.
-        """
+        """Next frame, like PiCamera.read(). t is when it arrived from Gazebo."""
         t, rgb = self._next_rgb()
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         return Frame(gray=gray, color=bgr if want_color else None, t=t)
 
     def read_raw(self):
-        """The frame as BGR. There is no distortion to keep, so same as read()."""
+        """Next frame as BGR (no distortion in the sim)."""
         return cv2.cvtColor(self._next_rgb()[1], cv2.COLOR_RGB2BGR)
 
     def check_shutter_cap(self):

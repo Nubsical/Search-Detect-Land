@@ -1,24 +1,7 @@
-"""
-Shared MAVLink helpers for the Search-Detect-Land scripts.
+"""MAVLink helpers shared by every script that talks to the flight controller.
 
-These started life inside SpinOnGuided.py, where they were what turned "it
-doesn't spin" from a guess into a diagnosis. Now that the GUIDED_NOGPS attitude
-fix is CONFIRMED against the vehicle (2026-07-27), every script that commands
-the FC gets the same pre-flight checks, so no future run can fail silently in a
-way we have already learned to detect.
-
-pymavlink ONLY -- deliberately no cv2 / picamera2 / numpy. SpinOnGuided is the
-dependency-light diagnostic tool and must stay runnable on a machine where the
-camera stack is missing or broken, so it cannot pull these in via
-LandOnAprilTag (which imports the whole vision pipeline at module level).
-
-What lives here
----------------
-  connect                   open the link (real UART or SITL) + wait for heartbeat
-  request_message_interval  ask the FC to stream a message at a given rate
-  read_param                read one parameter -- and prove Pi -> FC works
-  check_tx_path             startup self-test; refuses to fly a dead link
-  GroundGate                landed_state / armed tracking + the ON_GROUND warning
+Depends only on pymavlink (no cv2/numpy), so the lightweight diagnostics still
+run on a machine without the camera stack.
 """
 
 import time
@@ -26,21 +9,11 @@ import time
 from pymavlink import mavutil
 
 
-# ======================================================================
-# THE LINK
-# ======================================================================
-
 def connect(cfg, log=None, timeout=None, purpose=None):
-    """Open cfg.CONNECTION_STRING @ cfg.BAUD_RATE and wait for a heartbeat.
+    """Open cfg.CONNECTION_STRING at cfg.BAUD_RATE and wait for a heartbeat.
 
-    `cfg` is normally the LandOnAprilTag module, so the link follows whatever
-    the platform says: /dev/ttyAMA0 on the quad, SITL's TCP port under --sim
-    (see Platform.py). Returns the connection.
-
-    timeout=None waits forever (the flight scripts: nothing to do without a
-    FC). With a timeout, returns None if no heartbeat arrives, and closes the
-    half-open link. Opening the port itself can still raise -- a missing
-    /dev/ttyAMA0, or nothing listening on a tcp: address.
+    timeout=None waits forever. With a timeout, returns None (and closes the
+    link) if no heartbeat arrives.
     """
     say = log.event if log is not None else print
     cs, baud = cfg.CONNECTION_STRING, cfg.BAUD_RATE
@@ -57,10 +30,6 @@ def connect(cfg, log=None, timeout=None, purpose=None):
     return mav
 
 
-# ======================================================================
-# STREAM SETUP
-# ======================================================================
-
 def request_message_interval(mav, msg_id, hz):
     """Ask the FC to stream msg_id at hz. Best effort; no ack is waited for."""
     mav.mav.command_long_send(
@@ -69,16 +38,8 @@ def request_message_interval(mav, msg_id, hz):
         msg_id, int(1e6 / hz), 0, 0, 0, 0, 0)
 
 
-# ======================================================================
-# PI -> FC PROOF OF LIFE
-# ======================================================================
-
 def read_param(mav, name, timeout=2.0):
-    """Read one parameter. Returns its value, or None on timeout.
-
-    Doubles as our Pi->FC proof of life: a PARAM_VALUE coming back for the
-    exact name we asked for means our bytes reached the FC and were parsed.
-    """
+    """Read one parameter. Returns its value, or None on timeout."""
     mav.mav.param_request_read_send(
         mav.target_system, mav.target_component, name.encode('ascii'), -1)
 
@@ -96,19 +57,17 @@ def read_param(mav, name, timeout=2.0):
 
 
 def check_tx_path(mav, log, hover_thrust):
-    """Prove the Pi->FC direction works, and dump the params that decide what
-    our thrust field means. Returns True if the FC answered us.
+    """Check the Pi -> FC direction with a parameter round-trip.
 
-    Receiving telemetry only proves FC -> Pi. Nothing in a normal startup
-    distinguishes "the FC is listening" from "our TX wire is dead and we are
-    talking to ourselves" -- except a round-trip. Call this before commanding.
+    Incoming telemetry only proves FC -> Pi, so call this before commanding.
+    Also logs the GUID_* params that decide what the thrust field means.
+    Returns True if the FC answered.
     """
     log.event("Checking the Pi -> FC direction (parameter round-trip) ...")
 
     guid_options = read_param(mav, 'GUID_OPTIONS')
     if guid_options is None:
-        # One retry -- the first request can land while the FC is busy
-        # streaming its startup banner.
+        # The first request can get lost in the FC's startup traffic.
         guid_options = read_param(mav, 'GUID_OPTIONS', timeout=3.0)
 
     if guid_options is None:
@@ -135,10 +94,6 @@ def check_tx_path(mav, log, hover_thrust):
     return True
 
 
-# ======================================================================
-# GROUND GATE
-# ======================================================================
-
 LANDED_STATE = {
     0: 'UNDEFINED',
     1: 'ON_GROUND',
@@ -149,15 +104,11 @@ LANDED_STATE = {
 
 
 class GroundGate:
-    """Tracks whether the FC believes it is landed, and whether it is armed.
+    """Tracks the FC's landed state and armed flag.
 
-    Why this matters to every powered script, not just the spin test:
-    ArduPilot's angle controller bails out to `make_safe_ground_handling()`
-    while `land_complete` is true and we are not commanding a positive climb
-    rate. At HOVER_THRUST = 0.5 (zero climb rate) that is exactly our case on
-    the ground -- so a props-off bench run accepts every command and moves
-    NOTHING. Without this warning that looks identical to the type_mask bug we
-    just spent a flight diagnosing, which is the trap it exists to prevent.
+    While ArduPilot thinks it is landed and the commanded climb rate is not
+    positive, it ignores attitude commands. This warns when that is why
+    nothing moves.
 
     Usage:
         gate = GroundGate(log)
@@ -201,8 +152,7 @@ class GroundGate:
         return LANDED_STATE.get(self.landed_state, self.landed_state)
 
     def on_active(self, action="command"):
-        """Call when control becomes active. Warns once if we are on the
-        ground, where the FC will run ground idle instead of our attitude."""
+        """Call when control starts. Warns once if the FC reports ON_GROUND."""
         if self.on_ground:
             self._warned = True
             self.log.event(f">>> !! FC reports ON_GROUND -- it runs ground "
@@ -211,13 +161,12 @@ class GroundGate:
                            f"airborne.")
 
     def poll(self):
-        """Call periodically. Announces the ON_GROUND -> IN_AIR transition so
-        the log says exactly when the FC started acting on us."""
+        """Call periodically. Logs the ON_GROUND -> IN_AIR transition."""
         if self._warned and self.in_air:
             self._warned = False
             self.log.event(">>> Now IN_AIR -- the FC will start acting on our "
                            "commands from here.")
 
     def reset(self):
-        """Call when control stops, so a later start re-checks the gate."""
+        """Call when control stops."""
         self._warned = False

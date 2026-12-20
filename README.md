@@ -187,10 +187,15 @@ raising the frame rate alone would only have reached 19°.
 
 ```
 src/search_detect_land/   the package (installed by `uv sync`)
-  missions/             the scripts that command the quad in GUIDED_NOGPS
+  settings.py           link, flight-mode names, tag size, camera hardware
+                        (exposure/focus), recording. No vision or control.
+  missions/             NEW vision + control code goes here
+    template.py         blank mission: link, camera, mode gate, logging wired
+                        up; vision/control left as TODOs. Sends nothing.
+  old_missions/         the original pipeline, kept runnable for comparison.
+                        Watch/Bench tools still use its detector + controller.
     LandOnAprilTag.py   the full pipeline: detect → pose → de-rotate → command →
-                        descend → hand off to LAND. Also the canonical home of
-                        every tuning constant and the reasoning behind it.
+                        descend → hand off to LAND. Holds the old gains/gates.
     CenterOnAprilTag.py holds altitude and only centres. Never descends.
     SpinOnGuided.py     minimal GUIDED_NOGPS proof-of-acceptance test.
   camera/               frame sources, picked by Platform.py
@@ -206,18 +211,30 @@ src/search_detect_land/   the package (installed by `uv sync`)
                         that a dry run cannot.
     CalibrateCamera.py  chessboard generation → capture → solve → verify.
     FetchFcLogs.py      pulls and summarises the FC's own dataflash .BIN logs
-  FlightComms.py        shared MAVLink: Pi→FC round-trip check, ground gate,
+  comms.py              shared MAVLink: Pi→FC round-trip check, ground gate,
                         message intervals. The pre-flight self-test every
                         commanding script runs.
-  FlightConfig.py       flight.toml loading, validation, and profiles.
-  FlightLog.py          per-run .log + .csv
-  FlightVideo.py        annotated video recording
+  config.py             flight.toml loading, validation, and profiles.
+  flight_log.py         per-run .log + .csv
+  flight_video.py       annotated video recording
   TESTING_CHECKLIST.md  what has been verified, how, and what is still assumed
   testing/              early prototypes, kept for reference
+docs/                   design notes and reasoning behind the code (see below)
 resources/calibration/  intrinsics, capture set, calibration record
 resources/params/       ArduPilot parameter sets
 logs/                   flight logs — Pi-side CSV/log/MP4 and FC-side .BIN
 ```
+
+### Docs
+
+The code keeps comments short; the reasoning, measurements and history behind
+the values live in `docs/`:
+
+- [docs/camera.md](docs/camera.md): resolution, exposure, motion blur, clipping, focus
+- [docs/configuration.md](docs/configuration.md): `flight.toml` format, profiles, what isn't overridable
+- [docs/simulation.md](docs/simulation.md): what `--sim` changes, the sim camera
+- [docs/old_missions.md](docs/old_missions.md): safety model, attitude-command pitfalls, controller tuning, landing hand-off
+- [docs/tools.md](docs/tools.md): WatchAprilTag troubleshooting, bench procedure, calibration, FC logs
 
 ### Configuration
 
@@ -226,7 +243,7 @@ script. Both bench tools write it (press `c`); every script reads it at startup.
 The field workflow is **tune → press `c` → fly**, with no editing of flight code
 next to a live quad.
 
-The constants in `LandOnAprilTag.py` remain the defaults and the documentation —
+The constants in code (`settings.py`, `LandOnAprilTag.py`) remain the defaults —
 `flight.toml` only overrides a whitelist on top, so no file means exactly the
 default behaviour and deleting it is the revert. Some values are deliberately
 *not* overridable (`TYPE_MASK`, the landing gates, `CAM_RES`) because they are
@@ -270,8 +287,8 @@ python3 tools/CalibrateCamera.py all      # capture ~20 views and solve
 python3 tools/CalibrateCamera.py verify
 
 # Commands the vehicle. Read TESTING_CHECKLIST.md first.
-python3 missions/CenterOnAprilTag.py     # holds altitude, only centres
-python3 missions/LandOnAprilTag.py       # the full thing
+python3 old_missions/CenterOnAprilTag.py     # holds altitude, only centres
+python3 old_missions/LandOnAprilTag.py       # the full thing
 ```
 
 Anything that commands the vehicle self-tests on startup — it round-trips a

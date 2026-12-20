@@ -1,73 +1,16 @@
-"""
-Centre-on-AprilTag test  --  HOLDS ALTITUDE, NEVER DESCENDS.
+"""Centre over an AprilTag and hold altitude. Never descends or lands.
 
-Companion-computer (Raspberry Pi) script for the Search-Detect-Land quad.
+LandOnAprilTag without the descent: while the FC is in GUIDED_NOGPS (ch6 up)
+it tilts to centre over the tag and yaws to face its front, with thrust fixed
+at HOVER_THRUST. Use it to prove centring in the air before trusting Land.
 
-What it does
-------------
-This is LandOnAprilTag.py with the descent and the LAND hand-off removed. While
-the flight controller is in GUIDED_NOGPS (channel-6 switch UP), this script:
+Detector, controller, gains and sign conventions all come from
+LandOnAprilTag (`L`), so both scripts fly the same values. Same safety gate:
+flip ch6 down to take over; it won't act until it has seen a non-GUIDED_NOGPS
+mode since starting.
 
-  1. detects the downward-facing AprilTag (same camera/detector pipeline), and
-  2. drives the quad to sit directly ABOVE the tag while holding altitude -- a
-     PD controller tilts roll/pitch to zero the tag's horizontal offset, and a
-     yaw rate lines the quad's front up with the FRONT of the tag.
-
-That is ALL it does. Thrust is pinned to HOVER_THRUST for the entire run, so the
-quad only ever translates and yaws to park itself over the tag -- it does not
-descend, and it never hands off to LAND. Use this to prove the centring/align
-behaviour in the air before you trust the full descend-and-land script.
-
-Single source of truth
------------------------
-Everything that has to match the real landing run -- the camera setup, the
-detector, the PD controller, and above all the roll/pitch/yaw SIGN CONVENTIONS
-(INVERT_ROLL / INVERT_PITCH / SWAP_XY / INVERT_YAW) and the gains -- is imported
-from LandOnAprilTag, exactly like BenchDryRun.py / BenchTiltProbe.py. Confirm
-those signs on the bench there first; whatever you set in LandOnAprilTag is what
-flies here.
-
-Same safety model as SpinOnGuided.py / LandOnAprilTag.py
---------------------------------------------------------
-The RC 3-position switch on channel 6 selects the FC flight mode itself
-(FLTMODE_CH=6; UP -> GUIDED_NOGPS, DOWN/MIDDLE -> STABILIZE). GUIDED_NOGPS is the
-only Copter mode that honours the offboard SET_ATTITUDE_TARGET messages this
-script sends. Flip the switch DOWN at ANY time and the FC returns to STABILIZE,
-which drops every command this script sends -- you get manual control instantly.
-The SWITCH (via the flight mode), not this script, is the real safety gate.
-
-There is ONE guard on top of that: after this process (re)starts it will NOT act
-until it has seen the vehicle OUT of GUIDED_NOGPS at least once (the `armed`
-latch), so an auto-restart while the switch is already UP can't silently resume
-control -- it takes a deliberate flick DOWN then UP.
-
-Watching it (running over SSH)
-------------------------------
-The annotated camera view -- tag outline, centre dot, the arrow showing which
-way the quad has to move, the pose numbers -- goes to TWO places:
-
-  * a live cv2 window, when there is a display. Over a plain `ssh pi@...` there
-    isn't one, so the window switches itself off rather than letting cv2.imshow
-    raise into the control loop. (`ssh -X` gives you a window, but it tunnels
-    every frame and will slow the loop down.)
-  * the console/.log, which says TAG ... DETECTED / TAG LOST as the detector
-    picks the tag up and drops it -- from the moment the script starts, not
-    only once the switch is up. Without a window that is how you tell the
-    camera can actually see the tag before you commit to a flight.
-  * a recording: logs/CenterOnAprilTag_<stamp>.mp4, next to that run's .log and
-    .csv. This is the one to use for a real flight -- afterwards you can watch
-    exactly what the detector had to work with, and the `t=` stamped on each
-    frame is the same clock as the CSV's `t` column, so video and numbers line
-    up. `scp` it off the Pi when you land.
-
-    $ python3 missions/CenterOnAprilTag.py                 # record, no window over SSH
-    $ python3 missions/CenterOnAprilTag.py --no-video      # logs only
-    $ python3 missions/CenterOnAprilTag.py --video-width 640 --video-fps 5   # smaller
-
-  !!  BENCH-TEST FIRST, PROPS OFF.  !!
-  Confirm the sign conventions with BenchDryRun.py / BenchTiltProbe.py before
-  running this powered. In GUIDED_NOGPS the FC controls throttle via the thrust
-  field -- here that is fixed at HOVER_THRUST (hold altitude).
+    python3 old_missions/CenterOnAprilTag.py              # record, no window over SSH
+    python3 old_missions/CenterOnAprilTag.py --no-video   # logs only
 """
 
 import argparse
@@ -78,24 +21,17 @@ from pathlib import Path
 
 import cv2
 
-# Import the REAL flight code so this script uses the identical camera, detector,
-# controller and -- critically -- the same sign conventions and gains that the
-# landing run uses. Importing does NOT open the camera or MAVLink (that lives
-# under LandOnAprilTag's __main__ guard).
-from search_detect_land.missions import LandOnAprilTag as L
+from search_detect_land.old_missions import LandOnAprilTag as L
 from search_detect_land import Platform
-from search_detect_land import FlightComms
-from search_detect_land import FlightConfig
-from search_detect_land import FlightLog
-from search_detect_land import FlightVideo
+from search_detect_land import comms
+from search_detect_land import config
+from search_detect_land import flight_log
+from search_detect_land import flight_video
 
 from pymavlink import mavutil
 
 
-# How the "can the camera see the tag?" reporting behaves. The [CENTRE]/[HOLD]
-# lines only appear once we are actually commanding, so before the switch goes
-# up -- and on any SSH run, where there is no preview window -- these are the
-# only sign of whether the detector is finding anything.
+# "TAG DETECTED / LOST" console reporting, shown even when not commanding.
 TAG_LOST_GRACE_S = 1.0      # miss the tag this long before calling it lost
 NO_TAG_NOTE_S = 5.0         # while no tag is in view, say so this often
 
@@ -104,28 +40,21 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(
         description="Centre over an AprilTag while holding altitude "
                     "(never descends, never lands).")
-    return FlightConfig.config_args(L.view_args(p)).parse_args(argv)
+    return config.config_args(L.view_args(p)).parse_args(argv)
 
 
 def main(args=None):
     args = args if args is not None else parse_args()
-    log = FlightLog.open_log("CenterOnAprilTag")
+    log = flight_log.open_log("CenterOnAprilTag")
 
-    # flight.toml, if present. Overrides land on LandOnAprilTag's globals --
-    # the same ones this script reads through `L.` -- so the single-source-of-
-    # truth property survives: bench and flight still share one set of values.
     try:
-        FlightConfig.load_from_args(args, log, L)
-    except FlightConfig.ConfigError as exc:
+        config.load_from_args(args, log, L)
+    except config.ConfigError as exc:
         log.event("!! Bad config -- refusing to fly on settings we cannot "
                   "parse:\n%s", exc)
         log.close()
         return
 
-    # How this run gets watched. Over SSH there is no display, so the preview
-    # window switches itself off and the annotated view goes to the recording
-    # (logs/CenterOnAprilTag_<stamp>.mp4) instead -- same overlay, watchable
-    # afterwards. `draw` is what decides whether the overlay is worth building.
     show_window, video = L.open_view(args, log)
     draw = show_window or (video is not None)
 
@@ -139,15 +68,10 @@ def main(args=None):
                CENTRE_TOL_M=L.CENTRE_TOL_M, YAW_TOL_DEG=L.YAW_TOL_DEG,
                SHOW_WINDOW=show_window, RECORD_VIDEO=(video is not None))
 
-    # ---- MAVLink ----
-    mav = FlightComms.connect(L, log)
+    mav = comms.connect(L, log)
 
-    # Same startup self-test as SpinOnGuided: a parameter round-trip is the
-    # only proof the Pi -> FC direction works. Receiving telemetry is not.
     if not L.check_tx_path(mav, log, L.HOVER_THRUST):
         log.event("Refusing to continue -- fix the link first.")
-        # open_view may already hold an encoder; an unreleased one leaves an
-        # unplayable file behind.
         if video is not None:
             video.close()
         log.close()
@@ -161,12 +85,10 @@ def main(args=None):
     log.event("Waiting to see a non-GUIDED_NOGPS mode once before control can "
               "trigger...")
 
-    # ---- Camera / calibration / detector (shared helpers) ----
     camera = Platform.open_camera(L, log).start()
     camera_params = camera.camera_params
     detector = L.build_detector()
 
-    # ---- State (same latch semantics as SpinOnGuided / LandOnAprilTag) ----
     active = False          # are we currently commanding the vehicle?
     armed = False           # seen a non-GUIDED_NOGPS mode since startup?
     warned_unarmed = False
@@ -178,24 +100,18 @@ def main(args=None):
     heading_rads = None     # ATTITUDE.yaw -- send_attitude needs it
     warned_no_heading = False
     meas_roll = meas_pitch = meas_yawspeed = 0.0
-    # Last phase / command, kept for the overlay so the recording shows what we
-    # were doing at each instant, not just what the camera saw.
+    # Shown on the video overlay.
     hud_phase = "IDLE"
     hud_cmd = ""
 
-    # send_attitude builds an ABSOLUTE heading target, so we need ATTITUDE.
     L.request_message_interval(mav, mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE,
                                L.SEND_HZ)
-    # On the ground the FC runs ground handling instead of our attitude, so a
-    # props-off run centres nothing. Say so rather than let it look like a bug.
     gate = L.GroundGate(log)
     gate.request(mav)
 
     try:
         while True:
-            # Drain MAVLink so mav.flightmode stays current (side effect of
-            # parsing HEARTBEAT) and keep the latest heading. Don't block --
-            # keep the vision loop responsive.
+            # Drain MAVLink (keeps mav.flightmode current) without blocking.
             while True:
                 msg = mav.recv_match(blocking=False)
                 if msg is None:
@@ -236,13 +152,11 @@ def main(args=None):
                               f"with the switch already up). Flip to "
                               f"STABILIZE, then back, to trigger.")
 
-            # ---- Vision: grab a frame and look for the tag ----
             shot = camera.read(want_color=draw)
             frame, gray = shot.color, shot.gray
             results = detector.detect(gray, estimate_tag_pose=True,
                                       camera_params=camera_params, tag_size=L.TAG_SIZE)
 
-            # Pick the target tag (specific id if configured, else the first).
             tag = None
             for r in results:
                 if L.TARGET_TAG_ID is None or r.tag_id == L.TARGET_TAG_ID:
@@ -252,8 +166,6 @@ def main(args=None):
             now = time.time()
             do_send = active and (now - last_send) >= L.SEND_PERIOD
 
-            # Without a heading we cannot build an absolute yaw target, and
-            # guessing would command a swing to north. Hold off.
             if do_send and heading_rads is None:
                 do_send = False
                 if not warned_no_heading:
@@ -266,8 +178,7 @@ def main(args=None):
                 _, _, tag_yaw = L.rotation_matrix_to_euler_angles(tag.pose_R)
                 last_seen = now
 
-                # Detection reporting, independent of whether we're commanding:
-                # edge-triggered so a tag held in view logs once, not per frame.
+                # Log once when the tag appears, not every frame.
                 if not tag_visible:
                     tag_visible = True
                     log.event(f">>> TAG ID{tag.tag_id} DETECTED  x={tx:+.2f} "
@@ -280,8 +191,7 @@ def main(args=None):
                         roll_deg=math.degrees(meas_roll),
                         pitch_deg=math.degrees(meas_pitch))
 
-                    # Always hold altitude -- this script never descends.
-                    # Heading target = current heading + this cycle's turn.
+                    # Heading target = measured heading + this cycle's turn.
                     target_yaw_deg = math.degrees(heading_rads + yaw_rate * dt)
                     L.send_attitude(mav, roll_c, pitch_c, target_yaw_deg,
                                     yaw_rate, L.HOVER_THRUST)
@@ -321,10 +231,8 @@ def main(args=None):
                                  tuple(corners[(i + 1) % 4]), (0, 255, 0), 2)
                     c = tuple(tag.center.astype(int))
                     cv2.circle(frame, c, 5, (0, 0, 255), -1)
-                    # Crosshair = image centre = where the tag ends up when
-                    # we're centred. Arrow = how far off we still are.
-                    FlightVideo.draw_crosshair(frame)
-                    # Arrow from image centre to tag: the way the quad must translate.
+                    flight_video.draw_crosshair(frame)
+                    # Arrow: the way the quad must move.
                     cv2.arrowedLine(frame, (frame.shape[1] // 2, frame.shape[0] // 2),
                                     c, (0, 255, 255), 2, tipLength=0.2)
                     cv2.putText(frame, f"ID{tag.tag_id} x={tx:+.2f} y={ty:+.2f} z={tz:.2f}",
@@ -332,9 +240,6 @@ def main(args=None):
                                 0.6, (255, 0, 0), 2)
 
             else:
-                # Counterpart of the DETECTED line. A single dropped frame is
-                # normal, so only call it lost after TAG_LOST_GRACE_S -- then go
-                # quiet apart from a periodic reminder that we're still looking.
                 if tag_visible:
                     if (now - last_seen) >= TAG_LOST_GRACE_S:
                         tag_visible = False
@@ -347,8 +252,7 @@ def main(args=None):
                               "... no tag in view yet (nothing detected since "
                               "start)")
 
-                # No tag this frame -- hold level and hold altitude (never move
-                # blind), keeping the CURRENT heading (0 would mean "north").
+                # No tag: hover level and hold heading.
                 if do_send:
                     L.send_attitude(mav, 0.0, 0.0, math.degrees(heading_rads),
                                     0.0, L.HOVER_THRUST)
@@ -370,9 +274,7 @@ def main(args=None):
                             fc_armed=int(gate.motors_armed))
 
             if draw:
-                # Status block. `t=` is the SAME monotonic clock as the CSV's
-                # `t` column, so any moment in the recording can be looked up
-                # in the numbers (and the other way round).
+                # t= matches the CSV's t column.
                 state = ("ACTIVE" if active else
                          "waiting for GUIDED_NOGPS" if armed else
                          "NOT ARMED (flick ch6 down, then up)")
@@ -382,7 +284,7 @@ def main(args=None):
                 else:
                     tag_line = ("NO TAG" if not last_seen else
                                 f"NO TAG for {now - last_seen:.1f}s")
-                FlightVideo.draw_status(frame, [
+                flight_video.draw_status(frame, [
                     f"CenterOnAprilTag  t={log.elapsed():6.1f}s  [{hud_phase}]",
                     f"mode={mav.flightmode}  {state}",
                     tag_line,
@@ -408,7 +310,7 @@ def main(args=None):
     finally:
         camera.stop()
         if video is not None:
-            video.close()       # release the encoder or the file is unplayable
+            video.close()
         if show_window:
             cv2.destroyAllWindows()
         log.event("Logs: %s | %s", log.log_path.name, log.csv_path.name)

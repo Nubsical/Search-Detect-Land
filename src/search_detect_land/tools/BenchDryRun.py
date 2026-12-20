@@ -1,32 +1,11 @@
-"""
-Bench DRY-RUN for LandOnAprilTag.py  --  SENDS NOTHING TO THE FLIGHT CONTROLLER.
+"""Bench dry run of LandOnAprilTag's controller. Sends nothing to the FC.
 
-This is the safe tool (props on or off, motors won't be commanded because no
-MAVLink command is ever sent). It runs the REAL controller from
-LandOnAprilTag.py against the live camera and shows you, frame by frame:
+Runs the real controller against the live camera and shows the detected tag,
+its pose, and the roll/pitch/yaw-rate/thrust the flight script would send.
+Use it to check detection, verify the yaw sign (rotate the tag: yawRate must
+reduce yawErr), tune gains live, and save them to flight.toml ('c').
 
-  * the detected tag and its pose  (x/y/z offset, yaw error)
-  * the exact roll / pitch / yaw-rate / thrust the flight script WOULD send
-  * a "WANT" arrow from image centre to the tag -- the direction the quad must
-    translate to centre itself over the tag
-
-Use it to:
-  1. Confirm the tag is detected reliably and the x/y/z and yaw ranges look sane.
-  2. VERIFY THE YAW SIGN: rotate the tag under the camera and watch yawRate --
-     it must point the way that REDUCES yawErr toward 0. If it grows the error,
-     press 'y' to flip INVERT_YAW.
-  3. TUNE GAINS: move the tag to a realistic offset and check the commanded
-     roll/pitch aren't slammed to the MAX_TILT clamp (too hot) or barely moving
-     (too soft). Adjust KP/KD live with the keys below.
-  4. SAVE what you tuned (press 'c'). It writes flight.toml at the project
-     root, which every flight script reads on startup -- so the values you just
-     confirmed are the values that fly, with no editing of flight code in the
-     field. The previous file is kept as flight.toml.bak.
-
-NOTE: the translation SIGN of roll/pitch (does +roll move the quad toward the
-tag or away?) depends on how the camera is bolted on and CANNOT be confirmed
-without motion -- do that powered test with BenchTiltProbe.py. This dry-run
-verifies everything else.
+The roll/pitch translation sign needs motion to confirm: use BenchTiltProbe.
 
 Keys:
   r  toggle INVERT_ROLL      p  toggle INVERT_PITCH
@@ -44,12 +23,9 @@ from pathlib import Path
 
 import cv2
 
-# Import the REAL flight code so this tool uses the identical controller,
-# helpers and tunables (single source of truth). Importing does NOT open the
-# camera or MAVLink -- that all lives under LandOnAprilTag's __main__ guard.
-from search_detect_land.missions import LandOnAprilTag as L
+from search_detect_land.old_missions import LandOnAprilTag as L
 from search_detect_land import Platform
-from search_detect_land import FlightConfig
+from search_detect_land import config
 
 
 def print_config():
@@ -67,11 +43,10 @@ def print_config():
 
 
 def save_config(args):
-    """Write the live values out. Never raises -- a failed save must not end
-    a bench session that is halfway through confirming sign flags."""
+    """Write the live values to flight.toml. Never raises."""
     print_config()
     try:
-        FlightConfig.save(L, path=args.config, profile=args.profile)
+        config.save(L, path=args.config, profile=args.profile)
     except Exception as exc:
         print(f"!! Could not write the config ({exc}). Nothing was changed; "
               f"the values above are still what this session is using.")
@@ -81,17 +56,16 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(
         description="Dry-run the real controller against the live camera. "
                     "Sends NOTHING to the flight controller.")
-    return FlightConfig.config_args(p).parse_args(argv)
+    return config.config_args(p).parse_args(argv)
 
 
 def main(args=None):
     args = args if args is not None else parse_args()
 
-    # Start from whatever the flight scripts would start from, so a session
-    # here tunes the values that actually fly rather than the file defaults.
+    # Start from the same values the flight scripts would load.
     try:
-        FlightConfig.load_from_args(args, None, L)
-    except FlightConfig.ConfigError as exc:
+        config.load_from_args(args, None, L)
+    except config.ConfigError as exc:
         print(f"!! Bad config:\n{exc}")
         return
 

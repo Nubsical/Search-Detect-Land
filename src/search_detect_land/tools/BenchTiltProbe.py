@@ -1,36 +1,19 @@
-"""
-Bench TILT-PROBE for LandOnAprilTag.py  --  POWERED test, confirms roll/pitch
-translation SIGNS that a dry-run cannot (they depend on how the camera is
-mounted vs. the airframe, and only reveal themselves when the quad moves).
+"""Powered bench probe for the roll/pitch/yaw sign conventions.
 
-  !!  This one COMMANDS the vehicle.  Read this before running.  !!
+!! This one COMMANDS the vehicle. !!
 
-Safety model -- identical to SpinOnGuided.py / LandOnAprilTag.py:
-  * Commands are only sent while the FC reports GUIDED_NOGPS (channel-6 switch
-    UP). Flip the switch DOWN at any instant -> STABILIZE -> every command is
-    dropped, you have manual control.
-  * The `armed` latch refuses to act until it has seen a non-GUIDED_NOGPS mode
-    once since this process started (a stale switch can't auto-resume).
+Signs depend on the camera mount and only show up when the quad moves, so
+BenchDryRun can't confirm them. Same safety gate as the missions (ch6 up =
+GUIDED_NOGPS, flip down to take over). On top of that it holds altitude,
+exercises one axis at a time, and clamps tilt to PROBE_MAX_TILT_DEG.
 
-On top of that, this probe is deliberately gentle and single-axis:
-  * thrust is pinned to HOVER_THRUST -- it NEVER descends, only holds altitude.
-  * only ONE axis is exercised at a time (PROBE_AXIS), the others are zeroed.
-  * the commanded tilt is clamped to PROBE_MAX_TILT_DEG (small).
-
-Recommended procedure (do it TETHERED or hand-held, low, over a soft surface):
-  1. PROBE_AXIS = 'roll'. Put the tag off to one side of the camera. In
-     GUIDED_NOGPS the quad should try to tilt so it would translate TOWARD the
-     tag. If it tilts AWAY, press 'r' to flip INVERT_ROLL. Confirm both sides.
-  2. PROBE_AXIS = 'pitch'. Tag ahead/behind. Same check; 'p' flips INVERT_PITCH.
-  3. PROBE_AXIS = 'yaw'. Rotate the tag; the quad should yaw to face the tag
-     front (reduce yawErr). 'y' flips INVERT_YAW.
-  4. Press 'c' to SAVE the confirmed flags to flight.toml at the project root.
-     Every flight script reads that file on startup, so the signs you just
-     proved are the signs that fly -- no editing flight code in the field. The
-     previous file is kept as flight.toml.bak.
-
-It reuses LandOnAprilTag's real controller (compute_command), so the signs you
-confirm here are exactly the ones that will fly.
+Procedure (tethered or hand-held, low, over a soft surface):
+  1. Axis roll ('1'), tag off to one side: the quad should tilt toward the
+     tag. If it tilts away, 'r' flips INVERT_ROLL. Check both sides.
+  2. Axis pitch ('2'), tag ahead/behind: same check, 'p' flips INVERT_PITCH.
+  3. Axis yaw ('3'), rotate the tag: the quad should yaw to reduce yawErr,
+     'y' flips INVERT_YAW.
+  4. 'c' saves the flags to flight.toml.
 
 Keys:  r/p/s/y toggle INVERT_ROLL/INVERT_PITCH/SWAP_XY/INVERT_YAW
         1/2/3/4 set PROBE_AXIS = roll/pitch/yaw/full
@@ -45,22 +28,20 @@ from pathlib import Path
 
 import cv2
 
-from search_detect_land.missions import LandOnAprilTag as L
+from search_detect_land.old_missions import LandOnAprilTag as L
 from search_detect_land import Platform
-from search_detect_land import FlightComms
-from search_detect_land import FlightConfig
-from search_detect_land import FlightLog
+from search_detect_land import comms
+from search_detect_land import config
+from search_detect_land import flight_log
 
 from pymavlink import mavutil
 
-# ---- Probe limits (kept small on purpose) ----
-PROBE_MAX_TILT_DEG = 4.0     # hard cap on commanded roll/pitch during probing
+PROBE_MAX_TILT_DEG = 4.0     # cap on commanded roll/pitch while probing
 PROBE_AXIS = 'roll'          # 'roll' | 'pitch' | 'yaw' | 'full'
 
 
 def print_config(log=None):
-    """Record the confirmed sign flags -- into the log, since these flags are
-    the entire product of a probe run."""
+    """Log the current sign flags."""
     emit = log.event if log is not None else print
     emit("=" * 60)
     emit("Confirmed signs ('c' writes these to flight.toml):")
@@ -72,11 +53,10 @@ def print_config(log=None):
 
 
 def save_config(args, log):
-    """Write the live values out. Never raises -- losing a save must not end a
-    powered probe run, which is the expensive kind to have to repeat."""
+    """Write the live values to flight.toml. Never raises."""
     print_config(log)
     try:
-        FlightConfig.save(L, path=args.config, profile=args.profile, log=log)
+        config.save(L, path=args.config, profile=args.profile, log=log)
     except Exception as exc:
         log.event("!! Could not write the config (%s). Nothing was changed; "
                   "the flags above are still what this session is using.", exc)
@@ -86,20 +66,19 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(
         description="POWERED single-axis probe: confirms roll/pitch/yaw "
                     "translation signs against the real airframe.")
-    return FlightConfig.config_args(p).parse_args(argv)
+    return config.config_args(p).parse_args(argv)
 
 
 def main(args=None):
     global PROBE_AXIS
 
     args = args if args is not None else parse_args()
-    log = FlightLog.open_log("BenchTiltProbe")
+    log = flight_log.open_log("BenchTiltProbe")
 
-    # Start from what the flight scripts would start from, so the signs this
-    # probe confirms are confirmed against the values that actually fly.
+    # Start from the same values the flight scripts would load.
     try:
-        FlightConfig.load_from_args(args, log, L)
-    except FlightConfig.ConfigError as exc:
+        config.load_from_args(args, log, L)
+    except config.ConfigError as exc:
         log.event("!! Bad config -- refusing to probe on settings we cannot "
                   "parse:\n%s", exc)
         log.close()
@@ -111,12 +90,8 @@ def main(args=None):
                INVERT_ROLL=L.INVERT_ROLL, INVERT_PITCH=L.INVERT_PITCH,
                SWAP_XY=L.SWAP_XY, INVERT_YAW=L.INVERT_YAW)
 
-    mav = FlightComms.connect(L, log)
+    mav = comms.connect(L, log)
 
-    # A sign probe whose commands never arrive tells you nothing -- and it
-    # tells you nothing while LOOKING like a confirmed result, which is exactly
-    # how the pre-2026-07-27 probe runs produced sign flags we now cannot
-    # trust. Prove the link before believing anything this script reports.
     if not L.check_tx_path(mav, log, L.HOVER_THRUST):
         log.event("Refusing to continue -- fix the link first. A probe on a "
                   "dead link produces confident, worthless results.")
@@ -134,13 +109,9 @@ def main(args=None):
     camera_params = camera.camera_params
     detector = L.build_detector()
 
-    # send_attitude needs an ABSOLUTE heading target, so we track ATTITUDE.yaw.
     L.request_message_interval(mav, mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE,
                                L.SEND_HZ)
-    # Critical for THIS script specifically: props-off on a bench the FC is
-    # ON_GROUND, runs ground handling, and ignores our attitude entirely. A
-    # probe run that sees no tilt then means "you are on the ground", NOT
-    # "the sign is wrong". Without this warning those are indistinguishable.
+    # On the ground the FC ignores attitude commands; the gate warns about it.
     gate = L.GroundGate(log)
     gate.request(mav)
 
@@ -151,8 +122,7 @@ def main(args=None):
     prev = {"x": 0.0, "y": 0.0, "t": None}
     heading_rads = None
     warned_no_heading = False
-    # Measured tilt, logged beside the commanded tilt -- for a sign probe this
-    # pairing IS the result: it shows the vehicle responding, and which way.
+    # Measured attitude, logged next to the commanded tilt.
     meas_roll = meas_pitch = meas_yawspeed = 0.0
 
     try:
@@ -204,8 +174,6 @@ def main(args=None):
             now = time.time()
             do_send = active and (now - last_send) >= L.SEND_PERIOD
 
-            # Without a heading we cannot build an absolute yaw target, and
-            # guessing would command a swing to north. Hold off.
             if do_send and heading_rads is None:
                 do_send = False
                 if not warned_no_heading:
@@ -217,15 +185,12 @@ def main(args=None):
                 tx, ty, tz = tag.pose_t.flatten()
                 _, _, tag_yaw = L.rotation_matrix_to_euler_angles(tag.pose_R)
                 dt = L.SEND_PERIOD if prev["t"] is None else (now - last_send)
-                # De-rotated like the flight scripts: this probe deliberately
-                # commands a tilt, so the phantom offset that tilt creates would
-                # otherwise corrupt the very reading the probe exists to take.
                 roll_c, pitch_c, yaw_rate, _, _ = L.compute_command(
                     tx, ty, tz, tag_yaw, prev, dt,
                     roll_deg=math.degrees(meas_roll),
                     pitch_deg=math.degrees(meas_pitch))
 
-                # Single-axis, small: zero the axes we aren't probing and clamp.
+                # Zero the axes we aren't probing.
                 if PROBE_AXIS == 'roll':
                     pitch_c, yaw_rate = 0.0, 0.0
                 elif PROBE_AXIS == 'pitch':
@@ -236,9 +201,7 @@ def main(args=None):
                 pitch_c = L.clamp(pitch_c, -PROBE_MAX_TILT_DEG, PROBE_MAX_TILT_DEG)
 
                 if do_send:
-                    # Always hold altitude -- never descend during a probe.
-                    # Heading target = current heading + this cycle's turn (0
-                    # unless we're actually probing the yaw axis).
+                    # Heading target = measured heading + this cycle's turn.
                     target_yaw_deg = math.degrees(heading_rads + yaw_rate * dt)
                     L.send_attitude(mav, roll_c, pitch_c, target_yaw_deg,
                                     yaw_rate, L.HOVER_THRUST)
@@ -275,8 +238,7 @@ def main(args=None):
             else:
                 prev["t"] = None
                 if do_send:
-                    # No tag: command level hover (no tilt), still hold altitude
-                    # and HOLD the current heading (0 would mean "point north").
+                    # No tag: hover level and hold heading.
                     L.send_attitude(mav, 0.0, 0.0, math.degrees(heading_rads),
                                     0.0, L.HOVER_THRUST)
                     last_send = now
@@ -321,8 +283,6 @@ def main(args=None):
     finally:
         camera.stop()
         cv2.destroyAllWindows()
-        # Dump the flags BEFORE closing, so the run's conclusion is in the file
-        # and not just on a console that scrolls away.
         print_config(log)
         log.event("Logs: %s | %s", log.log_path.name, log.csv_path.name)
         log.close()

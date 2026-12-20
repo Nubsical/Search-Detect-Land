@@ -1,27 +1,15 @@
-"""
-PiCamera -- the Pi Camera Module 3 (IMX708) as a frame source.
+"""The Pi Camera Module 3 (IMX708) as a frame source.
 
-Everything camera-specific lives here: the calibration pickles, the undistort
-maps, the Picamera2 configuration (sensor mode, autofocus, exposure) and the
-shutter-cap check. The flight scripts only ever see what `read()` returns:
+Handles calibration, undistortion and the Picamera2 setup. Settings
+(CAM_RES, exposure, focus, ...) are read from `cfg` when start() runs, so
+apply flight.toml / --sim overrides first. See docs/camera.md for why each
+setting has the value it does.
 
-    cam = PiCamera(L, log).start()
-    detector.detect(..., camera_params=cam.camera_params, ...)
-    f = cam.read(want_color=draw)      # f.gray, f.color, f.t
-    ...
+    cam = PiCamera(settings, log).start()
+    f = cam.read(want_color=True)      # f.gray, f.color, f.t
     cam.stop()
 
-The SETTINGS are not here. CAM_RES, SENSOR_MODE, MAX_EXPOSURE_US, AF_MODE and
-the rest stay in LandOnAprilTag.py, with the reasoning next to each one, and
-this class reads them from whatever `cfg` it is given (normally the
-LandOnAprilTag module) when `start()` runs. That ordering matters: flight.toml
-(FlightConfig) and WatchAprilTag's flags override those constants ON THAT
-MODULE, so they must be applied before `start()` -- exactly as they had to be
-applied before the old `L.open_camera()`.
-
-picamera2 is imported inside `start()`, not at the top, so this module (and the
-flight scripts that import it) can be imported on a machine without a Pi
-camera -- a PC running the simulator, or a unit test.
+picamera2 is imported inside start(), so this module imports fine off the Pi.
 """
 
 import pickle
@@ -32,7 +20,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-# <project root>/resources/calibration -- written by CalibrateCamera.py.
+# Written by tools/CalibrateCamera.py.
 CALIBRATION_DIR = Path(__file__).resolve().parents[3] / "resources" / "calibration"
 
 
@@ -44,10 +32,9 @@ class Frame:
     t: float                    # time.monotonic() when the capture returned
 
 
-# ----------------------------------------------------------------------
-# Calibration (numpy _core -> core shim, from testing/AprilTagTesting_2)
-# ----------------------------------------------------------------------
 class NumpyCompatUnpickler(pickle.Unpickler):
+    """Loads pickles saved by numpy 2 (numpy._core) on numpy 1 (numpy.core)."""
+
     def find_class(self, module, name):
         if module.startswith("numpy._core"):
             module = module.replace("numpy._core", "numpy.core", 1)
@@ -70,32 +57,21 @@ def load_calibration(calibration_dir=CALIBRATION_DIR):
 
 
 def build_undistort_maps(camera_matrix, dist_coeffs, size):
-    """
-    Precompute fixed-point remap tables ONCE for `size` (w, h) -- CAM_RES.
+    """Precompute undistort maps for `size` (w, h), reused by cv2.remap.
 
-    cv2.undistort() rebuilds these maps on every single call, which is wasteful
-    at these resolutions. We build them once here and reuse them with cv2.remap
-    in PiCamera.read -- much cheaper per frame, which is what lets the Pi 5 run
-    the detector at full resolution.
+    Much cheaper per frame than cv2.undistort(), which rebuilds them each call.
     """
     map1, map2 = cv2.initUndistortRectifyMap(
         camera_matrix, dist_coeffs, None, camera_matrix, tuple(size), cv2.CV_16SC2)
     return map1, map2
 
 
-# ----------------------------------------------------------------------
-# The camera
-# ----------------------------------------------------------------------
 class PiCamera:
-    """
-    The flight camera. `cfg` is any object carrying the camera constants as
-    attributes -- in practice the LandOnAprilTag module (`L`, or
-    `sys.modules[__name__]` from inside it).
+    """The flight camera. `cfg` is any object with the camera settings
+    as attributes (normally the settings module).
 
-    Calibration is loaded in the constructor; the camera itself opens in
-    `start()`. `picam2` is exposed for the few tools that need the raw camera
-    (WatchAprilTag's metadata, CalibrateCamera's focus lock and raw frames);
-    flight code should not touch it.
+    `picam2` is exposed for tools that need the raw camera; mission code
+    should not need it.
     """
 
     def __init__(self, cfg, log=None, calibration_dir=CALIBRATION_DIR):
@@ -109,41 +85,14 @@ class PiCamera:
     def _say(self, msg, *a):
         (self.log.event if self.log is not None else print)(msg % a if a else msg)
 
-    # ---- lifecycle ----
     def start(self):
+        """Configure and start the camera. Returns self.
+
+        Full-FOV binned readout (SENSOR_MODE) scaled to CAM_RES, continuous
+        autofocus, and auto-exposure biased short and away from clipping the
+        white tag. See docs/camera.md.
         """
-        Start the Pi Camera Module 3 (IMX708) in a full-FOV binned mode.
-
-        - raw = SENSOR_MODE selects the binned FULL-field-of-view readout (fast,
-          low-noise), and main = CAM_RES is what we actually process. Keeping
-          raw a native full-FOV mode is what keeps the lens calibration valid.
-        - format RGB888 gives a 3-channel array so cv2.cvtColor(..., BGR2GRAY)
-          works.
-        - Camera Module 3 has phase-detect autofocus, and our subject distance
-          changes hugely from high altitude down to touchdown, so we run
-          CONTINUOUS autofocus by default (AF_MODE) rather than a fixed focus
-          that would only be sharp at one height.
-        - AeExposureMode=Short biases the auto-exposure toward short shutter
-          times, and MAX_EXPOSURE_US puts an actual ceiling on it -- both fight
-          the motion blur that stops a tag decoding while the quad moves. This
-          module has an IR-cut filter, so dim light hurts more than it did on
-          the NoIR -- IR illumination will NOT help any more; if it
-          underexposes, raise MAX_EXPOSURE_US (accepting blur) or fly it in
-          better light.
-        - AeConstraintMode=Highlight + a NEGATIVE ExposureValue stop the white
-          tag from clipping. Left to itself AE meters the ground to mid-grey and
-          the paper saturates, which erases the black border and with it the
-          quad. The frames will look too dark to a human; that is the point.
-
-        See the MAX_EXPOSURE_US / MANUAL_EXPOSURE_US / AF_MODE and
-        AE_CONSTRAINT_MODE / EXPOSURE_VALUE blocks in LandOnAprilTag.py for the
-        blur and clipping knobs; WatchAprilTag.py exposes them as flags and
-        prints the exposure, gain and clipped-pixel fraction the camera
-        ACTUALLY produced, which is how you check a setting took effect.
-
-        Returns self, so `cam = PiCamera(L, log).start()` works.
-        """
-        from picamera2 import Picamera2   # only on the Pi; see module docstring
+        from picamera2 import Picamera2   # Pi only
 
         c = self.cfg
         self._map1, self._map2 = build_undistort_maps(
@@ -152,39 +101,33 @@ class PiCamera:
         picam2 = Picamera2()
         config = picam2.create_preview_configuration(
             main={"size": c.CAM_RES, "format": "RGB888"},
-            raw={"size": c.SENSOR_MODE},   # full-FOV binned readout; keep it native
+            raw={"size": c.SENSOR_MODE},   # must be a native full-FOV mode
         )
         picam2.configure(config)
         picam2.start()
-        # Integer enum values (avoids importing libcamera):
+        # libcamera enum values:
         #   AfMode: 0=Manual 1=Auto 2=Continuous  | AfSpeed: 0=Normal 1=Fast
         #   AeExposureMode: 0=Normal 1=Short 2=Long
         #   AeConstraintMode: 0=Normal 1=Highlight 2=Shadows 3=Custom
         controls = {
-            "AfMode": c.AF_MODE,   # continuous by default (tracks changing altitude)
+            "AfMode": c.AF_MODE,
             "AfSpeed": 1,          # fast
             "AeEnable": True,
-            "AeExposureMode": 1,   # prefer short exposures -> less motion blur
-            # Keep the white tag off the top of the scale -- see AE_CONSTRAINT_MODE.
+            "AeExposureMode": 1,   # short: less motion blur
             "AeConstraintMode": c.AE_CONSTRAINT_MODE,
             "ExposureValue": float(c.EXPOSURE_VALUE),
         }
         if c.AF_MODE == 0:
             controls["LensPosition"] = c.LENS_POSITION
         if c.MANUAL_EXPOSURE_US > 0:
-            # Hard cap: AE off, shutter and gain pinned. No adaptation to light.
-            # AeConstraintMode/ExposureValue only steer AE, so drop them rather
-            # than leave dead controls set -- with AE off, MANUAL_GAIN is the
-            # clipping knob (lower it if the tag blows out).
+            # AE off: shutter and gain pinned (AE-only controls dropped).
             controls["AeEnable"] = False
             controls.pop("AeConstraintMode", None)
             controls.pop("ExposureValue", None)
             controls["ExposureTime"] = int(c.MANUAL_EXPOSURE_US)
             controls["AnalogueGain"] = c.MANUAL_GAIN
         elif c.MAX_EXPOSURE_US > 0:
-            # Soft cap: AE stays on but cannot expose longer than a frame lasts,
-            # so capping the frame duration caps the shutter. The sensor clamps
-            # this to its own minimum frame time, hence "cap, not guarantee".
+            # AE on, shutter capped via the frame duration (sensor may clamp it).
             controls["FrameDurationLimits"] = (100, int(c.MAX_EXPOSURE_US))
         picam2.set_controls(controls)
         self.picam2 = picam2
@@ -203,16 +146,8 @@ class PiCamera:
             self.picam2.close()
             self.picam2 = None
 
-    # ---- frames ----
     def read(self, want_color=True):
-        """
-        Capture one frame, undistort via the precomputed maps, return a Frame.
-
-        Gray is always undistorted (the detector needs it). The color frame is
-        only remapped when want_color is True (i.e. there is an overlay to draw,
-        for a preview window OR a recording); runs with neither skip that work
-        and get color=None.
-        """
+        """Capture and undistort one frame. color is None unless want_color."""
         raw = self.picam2.capture_array()
         t = time.monotonic()
         gray = cv2.cvtColor(raw, cv2.COLOR_BGR2GRAY)
@@ -222,31 +157,14 @@ class PiCamera:
         return Frame(gray=gray, color=color, t=t)
 
     def read_raw(self):
-        """One frame exactly as the camera produced it -- NOT undistorted.
-
-        Only for CalibrateCamera, which must see the lens distortion it is
-        about to measure.
-        """
+        """One frame without undistortion (for calibration)."""
         return self.picam2.capture_array()
 
-    # ---- diagnostics ----
     def check_shutter_cap(self):
-        """Say out loud whether MAX_EXPOSURE_US is a real cap or a no-op.
+        """Log whether MAX_EXPOSURE_US actually took effect.
 
-        This is the trap the MAX_EXPOSURE_US comment warns about, and it is
-        silent: FrameDurationLimits cannot go below the sensor mode's own
-        minimum frame time, so asking for 8 ms in a mode that reads out in
-        ~18 ms is accepted, clamped, and changes NOTHING -- while the constant
-        sitting in the file says the shutter is capped at 8 ms. Every frame is
-        then exposed up to ~18 ms and smears whenever the quad moves.
-
-        picam2.camera_controls carries the ACHIEVABLE (min, max) for each
-        control in the configured mode, so we can just look instead of
-        guessing. Reports and returns True when the cap is real, False when it
-        was silently clamped.
-
-        Never raises: a camera stack that does not publish the limits is a
-        reason to stay quiet, not a reason to stop a flight.
+        The sensor silently clamps FrameDurationLimits to its minimum frame
+        time, so a cap below that does nothing. Returns False in that case.
         """
         c = self.cfg
         if c.MANUAL_EXPOSURE_US > 0:
@@ -258,7 +176,7 @@ class PiCamera:
         try:
             lo, _hi = self.picam2.camera_controls["FrameDurationLimits"][:2]
         except Exception:
-            return True         # limits not published -- nothing to check against
+            return True         # limits not published
         if lo is None:
             return True
         if c.MAX_EXPOSURE_US >= lo:

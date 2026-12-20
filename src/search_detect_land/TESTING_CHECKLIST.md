@@ -54,7 +54,7 @@ non-GUIDED_NOGPS mode once since the process started.
 
 **Every script that commands the FC now self-tests on startup** (`SpinOnGuided`,
 `LandOnAprilTag`, `CenterOnAprilTag`, `BenchTiltProbe`), via the shared
-`FlightComms.py`:
+`comms.py`:
 
 - **Pi → FC round-trip.** It reads a parameter back before doing anything else.
   No reply → it refuses to run. Receiving telemetry only ever proved FC → Pi;

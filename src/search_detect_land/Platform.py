@@ -1,80 +1,39 @@
-"""
-Platform -- WHERE the flight code is running: the real quad, or the simulator.
+"""Real quad vs simulator: the one file that knows the difference.
 
-This is the one file that knows the difference. Everything else -- detector,
-controller, safety gates, logging -- is the same code in both places, which is
-the whole point: what you test in the sim is what flies.
-
-    python missions/LandOnAprilTag.py           # real: Pi camera, /dev/ttyAMA0
-    python missions/LandOnAprilTag.py --sim     # sim:  Gazebo camera, SITL over TCP
-
-`--sim` works on every script that takes --config/--profile (LandOnAprilTag,
-CenterOnAprilTag, WatchAprilTag, BenchDryRun, BenchTiltProbe), because
-FlightConfig adds it.
-
-What a platform decides
------------------------
-  CAMERA              "pi" -> camera/pi.py, "sim" -> camera/sim.py
-  CONNECTION_STRING   where the flight controller is
-  BAUD_RATE           serial speed (ignored for tcp:/udp: links)
-  SIM_CAMERA_*        sim only -- see camera/sim.py
-
-How it combines with flight.toml
---------------------------------
-  real: LandOnAprilTag.py takes its CAMERA / CONNECTION_STRING / BAUD_RATE
-        defaults from PLATFORMS["real"] below, and flight.toml may override
-        connection_string / baud_rate as before.
-  sim:  flight.toml (and --profile) is applied first, as normal -- so your
-        tuning flies in the sim too -- and THEN this file's sim values are laid
-        on top. The sim never flies a serial port a config file named.
-
-        And the reverse: a bench tool saving flight.toml ('c') during a --sim
-        run does NOT write the sim connection into it (FlightConfig.save keeps
-        the file's own values for PLATFORM_KEYS). Otherwise one tuning session
-        in the sim would point the real quad at 127.0.0.1 next flight.
-
-Nothing here imports cv2, picamera2, gz or pymavlink at module level --
-FlightConfig imports this file, and must stay light.
+`--sim` (added by config.config_args) swaps in the "sim" values below after
+flight.toml has been applied. Everything else runs the same code on both.
+See docs/simulation.md.
 """
 
 PLATFORMS = {
     "real": {
         "CAMERA": "pi",
-        # Pi 5 UART (GPIO 14/15) <-> FC SERIAL6, MAVLink2.
+        # Pi 5 UART (GPIO 14/15) <-> FC SERIAL6.
         "CONNECTION_STRING": "/dev/ttyAMA0",
         "BAUD_RATE": 115200,
     },
     "sim": {
         "CAMERA": "sim",
-        # ArduPilot SITL's SERIAL1 port. SITL serves SERIAL0 on tcp:5760 (which
-        # MAVProxy takes when started by sim_vehicle.py) and SERIAL1 on
-        # tcp:5762, so connecting here does not depend on MAVProxy at all and
-        # cannot fight it for the link -- just as the Pi has its own UART
-        # rather than sharing the radio's.
+        # SITL's SERIAL1 (MAVProxy uses SERIAL0 on 5760).
         "CONNECTION_STRING": "tcp:127.0.0.1:5762",
         "BAUD_RATE": 115200,
-        # The downward camera on the mark4_7in model (`pixi run mark4`):
-        # 2304x1296, HFOV 67.7 deg like the calibrated IMX708, mounted like
-        # the real one (image right = body left, image down = body front).
+        # Downward camera on the mark4_7in model, matching the real one.
         "SIM_CAMERA_TOPIC": ("/world/mark4_runway/model/mark4_7in/link/"
                              "base_link/sensor/camera/image"),
-        # Put back the delay a PC does not have. The real loop (README: "Loop
-        # delay, not gain") closes through ~309 ms of dead time at 5.6 Hz,
-        # ~125 ms of it the Pi's detect(). A PC detects in a few ms, so hold
-        # each frame back ~that long and cap the rate at the real loop's, or
-        # the sim flies a faster loop with less lag and flatters the gains.
+        # Mimic the Pi's ~125 ms detect() latency. 0 = none.
         "SIM_CAMERA_DELAY_S": 0.125,
-        "SIM_CAMERA_RATE_HZ": 5.6,      # 0 = every frame Gazebo renders
+        # 0 = every frame Gazebo renders (15 Hz). 5.6 = the Pi's loop rate.
+        "SIM_CAMERA_RATE_HZ": 0,
         "SIM_CAMERA_TIMEOUT_S": 15.0,   # wait this long for Gazebo, then refuse
     },
 }
 
-# flight.toml keys that a platform owns -- see "How it combines" above.
+# flight.toml keys the platform owns; config.save never writes the sim's values.
 PLATFORM_KEYS = ("connection_string", "baud_rate")
 
 
 def apply(module, name, log=None):
-    """Lay platform `name`'s values onto `module` (normally LandOnAprilTag)."""
+    """Set platform `name`'s values on `module`."""
     if name not in PLATFORMS:
         raise ValueError(f"unknown platform {name!r} "
                          f"(expected one of {', '.join(PLATFORMS)})")
@@ -87,12 +46,9 @@ def apply(module, name, log=None):
 
 
 def open_camera(cfg, log=None):
-    """The camera for cfg.CAMERA, constructed but NOT started.
+    """The camera for cfg.CAMERA, not yet started.
 
-        camera = Platform.open_camera(L, log).start()
-
-    Imported here, not at the top, so a sim run never needs picamera2 and a Pi
-    run never needs gz-transport.
+    Imported lazily so the sim never needs picamera2 and the Pi never needs gz.
     """
     kind = getattr(cfg, "CAMERA", "pi")
     if kind == "pi":
