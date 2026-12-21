@@ -1,6 +1,6 @@
 # flight.toml -- overrides for the Search-Detect-Land tunables.
-# Every value below equals the default in src/search_detect_land/LandOnAprilTag.py,
-# so this file changes nothing until you edit a value. Delete it to go back to defaults.
+# Delete this file to go back to the code defaults (settings.py and each
+# mission's CONFIG_SCHEMA). Keys a mission does not use are skipped.
 
 [aircraft]
 invert_roll  = true

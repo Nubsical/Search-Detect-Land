@@ -190,8 +190,6 @@ src/search_detect_land/   the package (installed by `uv sync`)
   settings.py           link, flight-mode names, tag size, camera hardware
                         (exposure/focus), recording. No vision or control.
   missions/             NEW vision + control code goes here
-    template.py         blank mission: link, camera, mode gate, logging wired
-                        up; vision/control left as TODOs. Sends nothing.
   old_missions/         the original pipeline, kept runnable for comparison.
                         Watch/Bench tools still use its detector + controller.
     LandOnAprilTag.py   the full pipeline: detect → pose → de-rotate → command →

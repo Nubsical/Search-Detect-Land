@@ -99,6 +99,42 @@ COMMIT_ALT_M = 0.50         # tag lost at or below this z while centred ->
 COMMIT_LOST_S = 0.4         # ...for this long -> hand off to LAND
 MIN_TRACK_ALT_M = 0.20      # still visible but this low and centred -> LAND
 
+# This mission's keys that flight.toml may override, on top of settings.py's
+# (config.SCHEMA). name -> (type, min, max); the bounds are typo guards.
+# Deliberately code-only: TYPE_MASK, SEND_HZ, HOVER_THRUST, DESCEND_THRUST,
+# the COMMIT_*/MIN_TRACK_* landing gates.
+CONFIG_SCHEMA = {
+    "aircraft": {
+        # Sign conventions (found with BenchTiltProbe / BenchDryRun).
+        "invert_roll":        (bool,  None, None),
+        "invert_pitch":       (bool,  None, None),
+        "swap_xy":            (bool,  None, None),
+        "invert_yaw":         (bool,  None, None),
+        # Camera mounting lever arm (metres, camera frame).
+        "setpoint_x_m":       (float, -1.0, 1.0),
+        "setpoint_y_m":       (float, -1.0, 1.0),
+    },
+    "tuning": {
+        # Horizontal PD controller.
+        "kp_tilt":            (float, 0.0,  20.0),
+        "kd_tilt":            (float, 0.0,  20.0),
+        "max_tilt_deg":       (float, 0.5,  25.0),
+        # Yaw alignment.
+        "kp_yaw":             (float, 0.0,  5.0),
+        "max_yaw_rate_degs":  (float, 1.0,  90.0),
+        # Gates.
+        "centre_tol_m":       (float, 0.01, 1.0),
+        "yaw_tol_deg":        (float, 1.0,  45.0),
+        # Attitude de-rotation.
+        "derotate":           (bool,  None, None),
+        "derotate_max_tilt_deg": (float, 5.0, 80.0),
+        # Detector.
+        "quad_decimate":      (float, 1.0,  4.0),
+        "quad_sigma":         (float, 0.0,  2.0),
+        "nthreads":           (int,   1,    8),
+    },
+}
+
 
 def rotation_matrix_to_euler_angles(R):
     """Return (roll, pitch, yaw) in DEGREES from a 3x3 rotation matrix."""

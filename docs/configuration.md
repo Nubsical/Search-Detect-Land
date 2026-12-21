@@ -30,10 +30,15 @@ manual_exposure_us = 4000
 manual_gain        = 11.0
 ```
 
-- Keys are the lower-case constant names. The full list and their allowed
-  ranges are `SCHEMA` in `config.py`. The ranges are typo guards (e.g. stop an
-  80 in `max_tilt_deg`), not tuning advice. To go past one, change the default
-  in code.
+- Keys are the lower-case constant names. `SCHEMA` in `config.py` lists the
+  ones `settings.py` owns (tag, link, exposure/focus). A mission adds its own
+  by defining `CONFIG_SCHEMA` (same shape) on the module it passes to
+  `config.load_from_args()`, as `old_missions/LandOnAprilTag.py` does. The
+  ranges are typo guards (e.g. stop an 80 in `max_tilt_deg`), not tuning
+  advice. To go past one, change the default in code.
+- Keys the running mission doesn't declare are skipped and listed in the log,
+  so one `flight.toml` serves every mission. Saving (`c`) writes them back
+  unchanged.
 - Load order: `[aircraft]`, `[tuning]`, then `[profile.<name>]`. Later wins.
 - A profile can set any key. This is how the indoor and outdoor exposure
   settings coexist: indoor values are about 5 stops too bright outdoors.
