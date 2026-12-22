@@ -14,13 +14,34 @@ from enum import Enum, auto
 from search_detect_land import comms, config, settings
 
 class State(Enum):
-    WAIT_FOR_GUIDEDNGPS = auto()
+    WAIT_FOR_GUIDED_NOGPS = auto()
     SEARCH_TAG = auto()
     CENTER = auto()
     DESCEND = auto()
     LAND = auto()
 
+def wait_for_guided_nogps(mav):
+    # Get current flight mode, filtering for packets sent by quadcopter flight controller specifically (2)
+    seen_other_mode = False
+    while True:
+        message = mav.recv_match(type='HEARTBEAT', blocking=True, timeout=None)
+        message_source_type = message.type
 
+        # set current flight mode only if recieved from the quad
+        if message_source_type != mavutil.mavlink.MAV_TYPE_QUADROTOR :
+            continue
+        current_flight_mode = message.custom_mode
+        
+        # proceed to wait tag state if message is guided_nogps (20) and was CHANGED to guided_nogps
+        if current_flight_mode == mavutil.mavlink.COPTER_MODE_GUIDED_NOGPS and seen_other_mode:
+            break
+        
+        if current_flight_mode != mavutil.mavlink.COPTER_MODE_GUIDED_NOGPS:
+            seen_other_mode = True
+    
+    return State.SEARCH_TAG
+        
+    
 
 
 def main():
@@ -30,32 +51,34 @@ def main():
     args = parser.parse_args()
     config.load_from_args(args, None, settings)
 
-    # connect to drone or sim
-    mav = comms.connect(settings, None)
+    # connect to drone or sim accordingly
+    mav = comms.connect(settings, None) 
 
     # set initial state to wait for guided no gps
-    state = State.WAIT_FOR_GUIDEDNGPS
+    state = State.WAIT_FOR_GUIDED_NOGPS
 
-    step_state = False
+    
 
     while True:
         match state:
-            case State.WAIT_FOR_GUIDEDNGPS:
+            case State.WAIT_FOR_GUIDED_NOGPS:
                 """
                 - see current mode
                 - 
                 """
+                
+                state = wait_for_guided_nogps(mav)
+
+            case State.SEARCH_TAG:
+                print("search tag state")
                 pass
-            case State.SEARCH_TAG
-                # search tag actions
-                pass
-            case State.CENTER
+            case State.CENTER:
                 # center actions
                 pass
-            case State.DESCEND
+            case State.DESCEND:
                 # descend actions
                 pass
-            case State.LAND 
+            case State.LAND:
                 # land actions
                 pass
             
