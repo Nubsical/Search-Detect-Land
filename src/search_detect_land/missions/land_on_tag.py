@@ -20,6 +20,18 @@ class State(Enum):
     DESCEND = auto()
     LAND = auto()
 
+def check_mode_guided_nogps():
+    while(True):
+        message = recv_match(type='HEARTBEAT', blocking=False)
+    message_source_type = message.type
+
+    # check if source is from the quad
+    if message_source_type != mavutil.mavlink.MAV_TYPE_QUADROTOR:
+        #either call itself or proceed with code
+    
+    # returns whether mode is guided nogps
+    return message.custom_mode == mavutil.mavlink.COPTER_MODE_GUIDED_NOGPS
+
 def wait_for_guided_nogps(mav):
     # Get current flight mode, filtering for packets sent by quadcopter flight controller specifically (2)
     seen_other_mode = False
@@ -40,7 +52,8 @@ def wait_for_guided_nogps(mav):
             seen_other_mode = True
     
     return State.SEARCH_TAG
-        
+
+def center(mav)
     
 
 
@@ -57,20 +70,18 @@ def main():
     # set initial state to wait for guided no gps
     state = State.WAIT_FOR_GUIDED_NOGPS
 
-    
+    while(message):
+        message = recv_match(type='HEARTBEAT', blocking=False)
+
 
     while True:
         match state:
             case State.WAIT_FOR_GUIDED_NOGPS:
-                """
-                - see current mode
-                - 
-                """
-                
+                print("waiting for guided_nogps")
                 state = wait_for_guided_nogps(mav)
-
             case State.SEARCH_TAG:
-                print("search tag state")
+                print("searching tag")
+                center()
                 pass
             case State.CENTER:
                 # center actions
