@@ -1,9 +1,7 @@
 """
 
 TODO today: 
-- code up initial connection code with premade stuff
-- get a fsm structure down.
-
+- have tag detection working
 """
 
 from pymavlink import mavutil
@@ -53,9 +51,17 @@ def wait_for_guided_nogps(mav):
     
     return State.SEARCH_TAG
 
-def center(mav)
-    
-
+def search_tag(mav, detection):
+    frame_found = None
+    while(check_mode_guided_nogps):
+        frame = detection.search_tag()
+        if frame and not frame_found:
+            frame_found = frame.t
+        if not frame:
+            frame_found = None
+        if frame_found and frame_found.t >= 1.0:
+            return State.CENTER
+    return State.WAIT_FOR_GUIDED_NOGPS
 
 def main():
     # changes settings depending on flag
@@ -66,6 +72,9 @@ def main():
 
     # connect to drone or sim accordingly
     mav = comms.connect(settings, None) 
+
+    # initialize detection/start camera
+    detection = DetectLandingPlatform(settings)
 
     # set initial state to wait for guided no gps
     state = State.WAIT_FOR_GUIDED_NOGPS
@@ -81,7 +90,7 @@ def main():
                 state = wait_for_guided_nogps(mav)
             case State.SEARCH_TAG:
                 print("searching tag")
-                center()
+                state = search_tag(mav, detect_landing_platform)
                 pass
             case State.CENTER:
                 # center actions
