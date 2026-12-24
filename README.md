@@ -7,9 +7,25 @@ centre and land on the tag.
 An old racing quad from middle school, converted. The point is hands-on
 experience with hardware-software integration, computer vision, real-time
 control, and embedded systems before college — in a real environment (an
-isolated parking lot), not a simulator.
+isolated parking lot). While the hardware is down, development continues in a
+simulator matched to the real quad (see [Simulation](#simulation)).
 
-## Status — 2026-09-07
+## Status — 2026-12-24
+
+**Now: rewriting vision and control from scratch** in `missions/`, as a state
+machine, tested in simulation. Two reasons: to understand every piece by
+building it by hand rather than inheriting it, and to replace the old
+single-loop, flag-driven pipeline with a structure that is easier to extend and
+reason about. The old pipeline stays in `old_missions/`, runnable for
+comparison. Progress so far:
+
+- Wait-for-GUIDED_NOGPS state: done, including the "must see another mode first"
+  safety gate.
+- Search state: done. A tag must be seen continuously for 1 s before moving on.
+- Live camera window (`viewer.py`): done; `q` quits cleanly from any state.
+- Centre, descend, land: not started.
+
+### Status of the hardware — as of 2026-09-07
 
 **Working and verified in flight:**
 
@@ -22,7 +38,7 @@ isolated parking lot), not a simulator.
 - Full logging on both sides — what the Pi commanded and saw (`logs/*.csv`,
   `*.log`, annotated `*.mp4`) and what the FC recorded internally (`*.bin`).
 
-**In progress:** closed-loop centring over a tag. It has flown; the yaw loop
+**Was in progress:** closed-loop centring over a tag. It has flown; the yaw loop
 was too aggressive and fought the tilt loop, so `MAX_YAW_RATE_DEGS` came down
 45 → 25. Not yet re-flown.
 
@@ -78,6 +94,53 @@ There is no GPS and no optical flow. If the tag is lost, nothing is observing
 position — so tag loss while high or off-centre means hover level indefinitely
 and wait for the pilot, never blind-descend.
 
+## New mission design (`missions/land_on_tag.py`)
+
+A finite state machine. Each state is a function that runs until its exit
+condition and **returns the next state**; `main()` dispatches with `match`.
+
+```
+WAIT_FOR_GUIDED_NOGPS ──► SEARCH_TAG ──► CENTER ──► DESCEND ──► LAND
+         ▲                    │            │           │
+         └────────────────────┴────────────┴───────────┘
+                   switch leaves GUIDED_NOGPS
+```
+
+| state | does | exits when |
+|---|---|---|
+| `WAIT_FOR_GUIDED_NOGPS` | nothing to the FC; shows the camera | the switch goes **into** GUIDED_NOGPS after another mode has been seen |
+| `SEARCH_TAG` | detects tags each frame | a tag has been seen continuously for 1 s → `CENTER`; mode leaves GUIDED_NOGPS → `WAIT` |
+| `CENTER` | *(to do)* tilt toward the tag, hold height | centred and steady |
+| `DESCEND` | *(to do)* descend while staying centred | low enough to hand off |
+| `LAND` | *(to do)* hand off to ArduPilot's own LAND | — |
+
+Module split:
+
+- `missions/land_on_tag.py`: the FSM, MAVLink handling, owns the camera.
+- `detect_landing_platform.py`: the AprilTag detector (`DetectLandingPlatform`).
+- `viewer.py`: the camera window. Raises `QuitInputted` on `q`, caught in
+  `main()`, so quitting works from inside any state's loop.
+- `control.py`: placeholder for the centring/descent controller.
+
+Each loop pass reads **one** frame and shares it (via a small `Tick` object)
+with detection and the viewer, so every part of a pass works on the same image.
+The camera is opened once in `main()` and stopped in its `finally`, however
+the program ends (Ctrl+C, `q`, or a crash).
+
+### Where the new design is more robust than the old one
+
+- **Detections are debounced.** The old pipeline started commanding on the
+  first frame containing a tag. The new one requires the tag continuously for
+  1 s, so a single false or flickering detection can't start control.
+- **Explicit states instead of flags.** The old loop tracked its phase with
+  booleans (`armed`, `active`, `landing`) checked all over one long loop. Each
+  new state does one job, and the transitions, including the fall-back to
+  `WAIT` whenever the switch leaves GUIDED_NOGPS, are in one place.
+- **Monotonic time.** Timing uses `time.monotonic()` (and each frame's capture
+  time) instead of `time.time()`. The Pi has no real-time clock, so its wall
+  clock can jump when NTP syncs; a monotonic clock never jumps, so timeouts
+  and rates can't be thrown off mid-flight.
+
 ## Hardware
 
 | Component | Part |
@@ -110,6 +173,25 @@ behaviour. It costs weight; worth it.
 Bring-up was on Betaflight to validate frame, motors, and basic flight. Once
 manual flight was stable the project moved to ArduPilot, which supports
 autonomous modes and external attitude commands that Betaflight does not.
+
+## Simulation
+
+Gazebo Harmonic + ArduPilot SITL, set up outside this repo, with a model built
+to match the real quad rather than a generic copter:
+
+- **Same sensors:** IMUs and barometer only, no GPS, no compass, the real FC's
+  EKF source settings. The sim drifts in GUIDED_NOGPS exactly like the real
+  quad, because the camera is the only horizontal position reference.
+  (A test-only option turns GPS back on so `GUIDED`/`takeoff` work.)
+- **Same camera:** the sim camera uses the calibrated intrinsics
+  (2304×1296, fx ≈ fy ≈ 1718, HFOV 67.7°) and adds the Pi's ~125 ms of
+  capture-to-result delay.
+- **Same code path:** every script takes `--sim`; `Platform.py` swaps the Pi
+  camera and serial link for the Gazebo camera and SITL's MAVLink port. Nothing
+  else changes.
+- **Hands-off test flights:** a scripted "pilot" plays the transmitter (arms,
+  climbs in ALT_HOLD, flips the GUIDED_NOGPS switch) using Gazebo's ground truth,
+  so a mission can be tested without flying by hand.
 
 ## Engineering notes
 
@@ -166,6 +248,12 @@ camera is bolted rigidly to the frame. Low VIBE numbers say nothing about what
 the camera sees. Fix is silicone O-ring mounting targeting a ~30–50 Hz mount
 resonance.
 
+**A wrong type annotation in pupil-apriltags.** `Detector.detect()` is
+annotated as returning one `Detection`; it returns a **list** (empty when no
+tag is in frame). Fixed upstream:
+[pupil-labs/apriltags#80](https://github.com/pupil-labs/apriltags/pull/80)
+(open, pending review).
+
 **Loop delay, not gain, was the limiting factor on the centring controller.**
 The vision loop runs at 5.6 fps, and tilt commands *acceleration*, so the
 controller closes a double integrator through ~309 ms of dead time (exposure and
@@ -189,7 +277,11 @@ raising the frame rate alone would only have reached 19°.
 src/search_detect_land/   the package (installed by `uv sync`)
   settings.py           link, flight-mode names, tag size, camera hardware
                         (exposure/focus), recording. No vision or control.
-  missions/             NEW vision + control code goes here
+  missions/             the new vision + control code (state machine)
+    land_on_tag.py      the mission: FSM, MAVLink, owns the camera
+  detect_landing_platform.py  AprilTag detector for the new mission
+  viewer.py             camera window for the new mission (`q` quits)
+  control.py            centring/descent controller (placeholder)
   old_missions/         the original pipeline, kept runnable for comparison.
                         Watch/Bench tools still use its detector + controller.
     LandOnAprilTag.py   the full pipeline: detect → pose → de-rotate → command →
@@ -262,6 +354,9 @@ always says exactly what flew.
 - [x] Rate-loop retune — 10 Hz limit cycle eliminated, verified log-to-log
 - [x] Attitude de-rotation of the tag sighting *(implemented, not yet flown)*
 - [ ] Closed-loop centring over a stationary tag *(flown once, retuned, re-fly pending)*
+- [x] Simulator matched to the real quad (sensors, camera intrinsics, delay)
+- [x] Rewrite: FSM structure, wait-for-GUIDED_NOGPS and search states, camera window
+- [ ] Rewrite: centre, descend and land states
 - [ ] Autonomous landing on a stationary tag
 - [ ] Jetson Orin Nano migration + CUDA acceleration
 - [ ] Moving target / chase
@@ -283,6 +378,9 @@ python3 tools/BenchDryRun.py          # needs a display; press c to save flight.
 python3 tools/CalibrateCamera.py board    # print the chessboard at 100% scale
 python3 tools/CalibrateCamera.py all      # capture ~20 views and solve
 python3 tools/CalibrateCamera.py verify
+
+# The new mission (in progress). Add --sim to run it against the simulator.
+python3 missions/land_on_tag.py
 
 # Commands the vehicle. Read TESTING_CHECKLIST.md first.
 python3 old_missions/CenterOnAprilTag.py     # holds altitude, only centres
