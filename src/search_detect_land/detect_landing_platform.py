@@ -43,7 +43,7 @@ class DetectLandingPlatform:
             debug=0
         )
     
-    # reads a frame and detects tag, returns frame of tag if detected
+    # reads a frame and detects tag, returns frame of tag when detected
     def search_tag(self):
 
         frame = self.cam.read()
@@ -51,7 +51,7 @@ class DetectLandingPlatform:
         detections = self.at_detector.detect(
             img=frame.gray,
             estimate_tag_pose=True,
-            camera_params=self.cam.camera_params(),
+            camera_params=self.cam.camera_params,
             tag_size=self.settings.TAG_SIZE
         )
 
