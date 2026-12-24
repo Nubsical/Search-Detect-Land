@@ -30,9 +30,9 @@ from search_detect_land import Platform
 
 class DetectLandingPlatform:
 
-    def __init__(self, settings):
+    def __init__(self, settings, tick):
         self.settings = settings
-        self.cam = Platform.open_camera(settings, None).start()
+        self.cam = tick.cam
         self.at_detector = Detector(
             families="tag36h11",
             nthreads=3,
@@ -42,18 +42,18 @@ class DetectLandingPlatform:
             decode_sharpening=.25,
             debug=0
         )
+        self.tick = tick
+        self.detections = None
     
-    # reads a frame and detects tag, returns frame of tag when detected
+    # reads a frame and detects tag, returns frame and detection of tag when detected
     def search_tag(self):
-
-        frame = self.cam.read()
-        
-        detections = self.at_detector.detect(
+        frame = self.tick.frame
+        self.detections = self.at_detector.detect(
             img=frame.gray,
             estimate_tag_pose=True,
             camera_params=self.cam.camera_params,
             tag_size=self.settings.TAG_SIZE
         )
 
-        return frame if detections else None
+        return (frame, self.detections) if self.detections else None
 
